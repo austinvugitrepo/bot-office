@@ -1,0 +1,332 @@
+#!/usr/bin/env node
+// Bot Office live status watcher.
+// Polls real bot activity on the box every 5s, rewrites status.json atomically when
+// any bot's state/task changes, and pushes it to the public GitHub Gist (debounced).
+// GITHUB_TOKEN is read from process.env only and is never logged or written anywhere.
+import fs from "node:fs";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
+
+const ROOT = "/workspace/bot-office";
+const STATUS = path.join(ROOT, "status.json");
+const AGENTS = "/home/box/agent-data/agents";
+const SEARCH_INDEX = "/home/box/agent-data/search-index.db";
+const PROMPTS = path.join(ROOT, ".prompts");
+const GIST_ID_FILE = path.join(ROOT, ".gist-id");
+const SNAPSHOT = "/tmp/bot-office-watcher-state.json";
+const PIDFILE = "/tmp/bot-office-watcher.pid";
+const LOG = "/tmp/bot-office-watcher.log";
+
+const POLL_MS = 5000;
+const PUSH_MIN_GAP_MS = 18000;
+const WORKING_MS = 3 * 60 * 1000;
+const IDLE_MS = 20 * 60 * 1000;
+const MANUAL_HOLD_MS = 5 * 60 * 1000;
+
+const BOTS = [
+  { id: "grok", uuid: "ba491817-c539-48b0-bca1-4693b86b736b" },
+  { id: "coder", uuid: "c1afaee5-5235-4fe2-af67-9319270057e6" },
+  { id: "job-hunter", uuid: "2d45023b-9a1f-4f64-bf31-3010aa383051" },
+  { id: "deals-finder", uuid: "38280d15-7619-4566-bd05-8303c47c63a2" },
+  { id: "google-guy", uuid: "420ad1bf-41b1-4b54-bcc3-ae4367a6058b" },
+  { id: "tutor", uuid: "55aac6db-fe11-4469-836c-4b36fa43c140" },
+  { id: "writer", uuid: "be8312b5-b154-4e09-b1cc-330bc8859448" },
+  { id: "doomscroller", uuid: "ce1aaa37-e268-4b7b-bae8-8b43753e6ded" },
+  { id: "system-admin", uuid: "d8090094-936f-4e6a-81f4-e0409c6f5caa" },
+  { id: "assistant-coder", uuid: "474b88d3-774b-4bc1-bda9-bae8803d86ac" },
+];
+
+const ROLE_TEXT = {
+  "grok": { working: "Coordinating tasks for Austin", idle: "Standing by for Austin", away: "Away from the office" },
+  "coder": { working: "Working on Bot Office", idle: "Reviewing Bot Office code", away: "Away from the office" },
+  "job-hunter": { working: "Scanning job openings", idle: "Ready to scan openings", away: "Away from the office" },
+  "deals-finder": { working: "Hunting for deals and price drops", idle: "Watching for price drops", away: "Away from the office" },
+  "google-guy": { working: "Working in Google Drive and Gmail", idle: "Standing by for Drive and Gmail", away: "Away from the office" },
+  "tutor": { working: "Helping Austin study", idle: "Ready for C++ and bio review", away: "Away from the office" },
+  "writer": { working: "Drafting and editing", idle: "Ready to draft and edit", away: "Away from the office" },
+  "doomscroller": { working: "Scanning OpenBSD and gaming news", idle: "Catching up on news feeds", away: "Away from the office" },
+  "system-admin": { working: "Monitoring tailnet and box", idle: "Monitoring systems", away: "Away from the office" },
+  "assistant-coder": { working: "Streaming live bot statuses to GitHub", idle: "Standing by for Coder's next task", away: "Away from the office" },
+};
+
+function log(msg) {
+  const line = new Date().toISOString() + " " + msg + "\n";
+  try { fs.appendFileSync(LOG, line); } catch { /* ignore */ }
+}
+
+function sh(cmd, args, opts = {}) {
+  try {
+    return execFileSync(cmd, args, { encoding: "utf8", timeout: 8000, stdio: ["ignore", "pipe", "ignore"], ...opts });
+  } catch { return ""; }
+}
+
+function readJson(p) {
+  try { return JSON.parse(fs.readFileSync(p, "utf8")); } catch { return null; }
+}
+
+function writeAtomic(p, text) {
+  const tmp = path.join(path.dirname(p), "." + path.basename(p) + ".watcher." + process.pid + ".tmp");
+  fs.writeFileSync(tmp, text);
+  fs.renameSync(tmp, p);
+}
+
+// ---------- activity ----------
+function newestFileMtime(dir) {
+  let newest = 0;
+  const walk = (d, depth) => {
+    let ents;
+    try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) { if (depth < 3) walk(p, depth + 1); continue; }
+      if (depth === 0 && (e.name === "profile.json" || e.name === "settings.json")) continue;
+      try { const m = fs.statSync(p).mtimeMs; if (m > newest) newest = m; } catch { /* ignore */ }
+    }
+  };
+  walk(dir, 0);
+  return newest;
+}
+
+let searchDb = null;
+function lastMessageTimes() {
+  const out = {};
+  try {
+    if (!searchDb) searchDb = new DatabaseSync(SEARCH_INDEX, { readOnly: true });
+    for (const r of searchDb.prepare("select agent_id, max(timestamp_ms) t from messages group by agent_id").all()) {
+      out[r.agent_id] = Number(r.t) || 0;
+    }
+  } catch (e) {
+    searchDb = null;
+  }
+  return out;
+}
+
+// ---------- live process / build detection ----------
+function detectProcesses() {
+  const ps = sh("ps", ["-eo", "pid=,args="]);
+  const lines = ps.split("\n").filter((l) => l.trim() && !l.includes("watch-status"));
+  const grokLines = lines.filter((l) => /(^|\s|\/)grok\s+-p\b/.test(l) || /\.local\/bin\/grok\b.*\s-p\b/.test(l));
+  const gradle = lines.some((l) => /gradlew|GradleWrapperMain|build-apk\.sh|cap(acitor)?\s+sync|@capacitor\/cli/.test(l) && !/grep/.test(l));
+  const shots = lines.some((l) => /playwright|screenshot/i.test(l) && !/grep/.test(l));
+  return { grokRunning: grokLines.length > 0, grokArgs: grokLines.join("\n"), gradle, shots };
+}
+
+function latestPrompt() {
+  let best = null;
+  let ents = [];
+  try { ents = fs.readdirSync(PROMPTS); } catch { return null; }
+  for (const f of ents) {
+    if (!f.endsWith(".md")) continue;
+    const p = path.join(PROMPTS, f);
+    try { const m = fs.statSync(p).mtimeMs; if (!best || m > best.mtime) best = { file: f, mtime: m, path: p }; } catch { /* ignore */ }
+  }
+  if (!best) return null;
+  try { best.text = fs.readFileSync(best.path, "utf8"); } catch { best.text = ""; }
+  const log = best.path.replace(/\.md$/, ".log");
+  try { best.logMtime = fs.statSync(log).mtimeMs; } catch { best.logMtime = 0; }
+  return best;
+}
+
+function describeGrokPass(proc, prompt) {
+  const hay = ((proc.grokArgs || "") + "\n" + (prompt ? prompt.file + "\n" + (prompt.text || "") : "")).toLowerCase();
+  if (/detailed|richer|rich,|decorat|office\.js|cutaway office/.test(hay) && /office/.test(hay)) return "Building richer 3D office environment";
+  if (/avatar|pfp|eyes/.test(hay)) return "Polishing bot avatars and 3D models";
+  if (/character|model|bots/.test(hay) && /3d|model/.test(hay)) return "Modeling Bot Office characters";
+  if (/android|apk|capacitor/.test(hay)) return "Working on the Bot Office Android build";
+  if (prompt) {
+    const name = prompt.file.replace(/^\d+[a-z]?-/, "").replace(/\.md$/, "").replace(/-/g, " ");
+    return "Grok Build pass: " + name;
+  }
+  return "Running a Grok Build pass on Bot Office";
+}
+
+function latestCommit() {
+  return sh("git", ["-C", ROOT, "log", "-1", "--pretty=%s"]).trim();
+}
+
+// ---------- main loop ----------
+let snapshot = readJson(SNAPSHOT) || { bots: {}, pushed: null, lastPushAt: 0, dirtySince: 0 };
+snapshot.bots ||= {};
+let lastPushAt = 0; // force one push on startup so the Gist matches
+let pushPending = true;
+let pushing = false;
+let trailingTimer = null;
+let stopping = false;
+// Exact status.json text last known to be on the Gist (successful push by this watcher).
+// Any difference on disk (e.g. an external "office-status --no-push" override) schedules a push.
+let lastPushedContent = null;
+
+function gistId() {
+  const env = (process.env.BOT_OFFICE_GIST_ID || "").trim();
+  if (env) return env;
+  try { return fs.readFileSync(GIST_ID_FILE, "utf8").trim(); } catch { return ""; }
+}
+
+async function pushGist(reason) {
+  const id = gistId();
+  const token = process.env.GITHUB_TOKEN;
+  if (!id || !token) { log("push skipped (" + (!id ? "no gist id" : "no GITHUB_TOKEN in env") + ")"); pushPending = false; return; }
+  if (pushing) { pushPending = true; return; }
+  pushing = true;
+  pushPending = false;
+  lastPushAt = Date.now();
+  try {
+    const content = fs.readFileSync(STATUS, "utf8");
+    const res = await fetch("https://api.github.com/gists/" + id, {
+      method: "PATCH",
+      headers: {
+        Authorization: "Bearer " + token,
+        Accept: "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "User-Agent": "bot-office-watcher",
+      },
+      body: JSON.stringify({ files: { "status.json": { content } } }),
+    });
+    if (res.ok) {
+      lastPushedContent = content;
+      let ver = "";
+      try { const j = await res.json(); const raw = j?.history?.[0]?.version || ""; ver = raw ? " rev " + raw.slice(0, 8) : ""; } catch { /* ignore */ }
+      log("PATCH gist " + id + " -> " + res.status + ver + " (" + reason + ")");
+    } else {
+      log("PATCH gist " + id + " FAILED -> HTTP " + res.status + " (" + reason + ")");
+      pushPending = true;
+    }
+  } catch (e) {
+    log("PATCH gist error: " + String(e && e.message || e).replace(/Bearer\s+\S+/g, "Bearer [redacted]"));
+    pushPending = true;
+  } finally {
+    pushing = false;
+    if (pushPending) schedulePush("retry/trailing");
+  }
+}
+
+function schedulePush(reason) {
+  pushPending = true;
+  const wait = Math.max(0, PUSH_MIN_GAP_MS - (Date.now() - lastPushAt));
+  if (trailingTimer) return;
+  trailingTimer = setTimeout(() => {
+    trailingTimer = null;
+    if (pushPending) pushGist(reason);
+  }, wait + 50);
+}
+
+function botsOf(doc) {
+  if (Array.isArray(doc)) return doc;
+  if (doc && Array.isArray(doc.bots)) return doc.bots;
+  return null;
+}
+
+function tick() {
+  if (stopping) return;
+  try { runTick(); } catch (e) { log("tick error: " + (e && e.stack || e)); }
+}
+
+function runTick() {
+  const now = Date.now();
+  const doc = readJson(STATUS);
+  const list = botsOf(doc);
+  if (!list) { log("status.json unreadable or unexpected shape; skipping tick"); return; }
+
+  const msgTimes = lastMessageTimes();
+  const proc = detectProcesses();
+  const prompt = latestPrompt();
+  const commit = latestCommit();
+
+  // A grok pass counts as live if the grok CLI is running, or its newest prompt log was touched recently.
+  const grokLive = proc.grokRunning;
+
+  const byId = new Map(list.map((b) => [b && b.id, b]));
+  const changes = [];
+
+  for (const bot of BOTS) {
+    const entry = byId.get(bot.id);
+    if (!entry) continue;
+
+    const fileM = newestFileMtime(path.join(AGENTS, bot.uuid));
+    const msgM = msgTimes[bot.uuid] || 0;
+    const last = Math.max(fileM, msgM);
+    const age = last ? now - last : Infinity;
+    let state = age < WORKING_MS ? "working" : age < IDLE_MS ? "idle" : "away";
+
+    let forced = null;
+    if (bot.id === "coder" && grokLive) { state = "working"; forced = describeGrokPass(proc, prompt); }
+    if (bot.id === "assistant-coder") {
+      if (proc.gradle) { state = "working"; forced = "Rebuilding Bot Office v1.1 APK"; }
+      else if (proc.shots) { state = "working"; forced = "Capturing 10-bot screenshots"; }
+    }
+
+    let task;
+    if (forced) task = forced;
+    else if (state === "working" && bot.id === "coder") task = commit ? "Working on Bot Office (" + commit + ")" : ROLE_TEXT.coder.working;
+    else task = ROLE_TEXT[bot.id][state];
+
+    // Manual override detection: status.json differs from what the watcher last wrote.
+    const snap = snapshot.bots[bot.id];
+    let manual = snap && snap.manual;
+    const updatedMs = Date.parse(entry.updatedAt || "") || 0;
+    if (snap && (entry.task !== snap.task || entry.state !== snap.state)) {
+      // changed externally since our last write
+      if (now - updatedMs < MANUAL_HOLD_MS) manual = { task: entry.task, state: entry.state, at: now, updatedMs };
+    }
+    if (manual && now - (manual.updatedMs || manual.at) >= MANUAL_HOLD_MS) manual = null;
+
+    if (manual) { task = manual.task; state = manual.state; }
+
+    const changed = entry.state !== state || entry.task !== task;
+    if (changed) {
+      changes.push(bot.id + ": " + entry.state + "/" + JSON.stringify(entry.task) + " -> " + state + "/" + JSON.stringify(task) + (manual ? " (manual)" : ""));
+      entry.state = state;
+      entry.task = task;
+      entry.updatedAt = new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z");
+    }
+    snapshot.bots[bot.id] = { state: entry.state, task: entry.task, manual: manual || undefined };
+  }
+
+  if (changes.length) {
+    writeAtomic(STATUS, JSON.stringify(doc, null, 2) + "\n");
+    log("status.json updated: " + changes.join("; "));
+    schedulePush("status change");
+  }
+  try { writeAtomic(SNAPSHOT, JSON.stringify(snapshot)); } catch { /* ignore */ }
+
+  // Catch changes made outside this watcher (e.g. office-status --no-push).
+  if (!pushPending && !pushing && lastPushedContent !== null) {
+    try {
+      if (fs.readFileSync(STATUS, "utf8") !== lastPushedContent) {
+        log("status.json on disk differs from last Gist push; scheduling push");
+        schedulePush("external status.json change");
+      }
+    } catch { /* ignore */ }
+  }
+}
+
+// ---------- lifecycle ----------
+function alreadyRunning() {
+  try {
+    const pid = parseInt(fs.readFileSync(PIDFILE, "utf8").trim(), 10);
+    if (pid && pid !== process.pid) { process.kill(pid, 0); return pid; }
+  } catch { /* not running */ }
+  return 0;
+}
+
+const other = alreadyRunning();
+if (other) { log("another watcher already running (pid " + other + "); exiting"); process.exit(1); }
+fs.writeFileSync(PIDFILE, String(process.pid) + "\n");
+log("watcher started pid " + process.pid);
+
+let timer = setInterval(tick, POLL_MS);
+// On startup, push current file once after the first tick.
+function shutdown(sig) {
+  stopping = true;
+  clearInterval(timer);
+  if (trailingTimer) clearTimeout(trailingTimer);
+  log("watcher stopping on " + sig);
+  try { if (fs.readFileSync(PIDFILE, "utf8").trim() === String(process.pid)) fs.unlinkSync(PIDFILE); } catch { /* ignore */ }
+  process.exit(0);
+}
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));
+
+tick();
+setTimeout(() => { if (!stopping) schedulePush("startup sync"); }, 1000);

@@ -6,14 +6,21 @@
  *   2. the bundled ./status.json next to this page
  *   3. the embedded demo roster in demo-data.js
  *
- * Payloads may be a plain array or {"bots":[...]}. Requests are cache-busted,
- * sent with cache: "no-store", and aborted after 4 seconds.
+ * GitHub Gist URLs (gist.githubusercontent.com/<user>/<id>/raw/... or
+ * api.github.com/gists/<id>) are read through the GitHub Gist API first, using
+ * If-None-Match / ETag conditional requests: a 304 Not Modified reuses the
+ * cached bots and does not count against the unauthenticated rate limit. If the
+ * API fails (rate limit, network, parse error), the original raw URL is tried.
+ *
+ * Payloads may be a plain array or {"bots":[...]}. Raw requests are
+ * cache-busted, sent with cache: "no-store", and aborted after 4 seconds.
  */
 
 import { DEMO_BOTS } from "./demo-data.js";
 
 const BUNDLED_URL = new URL("../status.json", import.meta.url);
 const TIMEOUT_MS = 4000;
+const GITHUB_ACCEPT = "application/vnd.github+json";
 
 function nativeHttp() {
   const c = typeof window !== "undefined" ? window.Capacitor : null;
@@ -44,29 +51,113 @@ function hostOf(url) {
   }
 }
 
-async function fetchStatusAt(url) {
-  const busted = new URL(url, window.location.href);
-  busted.searchParams.set("t", String(Date.now()));
+/**
+ * GET a URL with optional headers. Uses CapacitorHttp inside the Android app so
+ * cross-origin requests skip WebView CORS; otherwise browser fetch.
+ * @returns {Promise<{ status: number, text: string, header: (name: string) => string | null }>}
+ */
+async function httpGet(href, headers = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
   try {
     // Inside the Android app, use Capacitor's native HTTP so cross-origin requests
     // skip WebView CORS and the free Pinggy tunnel's browser warning page.
     const native = nativeHttp();
-    let res;
-    if (native && /^https?:$/.test(busted.protocol) && busted.origin !== window.location.origin) {
-      const r = await native.get({ url: busted.href, responseType: "text", connectTimeout: TIMEOUT_MS, readTimeout: TIMEOUT_MS });
-      res = { ok: r.status >= 200 && r.status < 300, status: r.status, json: async () => (typeof r.data === "string" ? JSON.parse(r.data) : r.data) };
-    } else {
-      res = await fetch(busted, { cache: "no-store", signal: ctrl.signal });
+    const protocol = new URL(href).protocol;
+    if (native && /^https?:$/.test(protocol) && new URL(href).origin !== window.location.origin) {
+      const r = await native.get({ url: href, headers, responseType: "text", connectTimeout: TIMEOUT_MS, readTimeout: TIMEOUT_MS });
+      const h = r.headers || {};
+      const text = typeof r.data === "string" ? r.data : (r.data == null ? "" : JSON.stringify(r.data));
+      return {
+        status: r.status,
+        text,
+        // CapacitorHttp header names may be any case.
+        header: (name) => {
+          const want = name.toLowerCase();
+          for (const key of Object.keys(h)) {
+            if (key.toLowerCase() === want) return h[key] == null ? null : String(h[key]);
+          }
+          return null;
+        },
+      };
     }
-    if (!res.ok) {
-      throw new Error(`status responded ${res.status}`);
-    }
-    return parseStatus(await res.json());
+    const res = await fetch(href, { cache: "no-store", headers, signal: ctrl.signal });
+    return { status: res.status, text: await res.text(), header: (name) => res.headers.get(name) };
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchStatusAt(url) {
+  const busted = new URL(url, window.location.href);
+  busted.searchParams.set("t", String(Date.now()));
+  const res = await httpGet(busted.href);
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(`status responded ${res.status}`);
+  }
+  return parseStatus(JSON.parse(res.text));
+}
+
+/**
+ * Recognize GitHub Gist URLs.
+ * @param {string} url
+ * @returns {{ apiUrl: string, filename: string } | null}
+ */
+export function gistApiTarget(url) {
+  let u;
+  try {
+    u = new URL(String(url || "").trim());
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  const parts = u.pathname.split("/").filter(Boolean);
+  if (u.hostname === "gist.githubusercontent.com") {
+    // /<user>/<gistId>/raw[/<rev>]/[<filename>]
+    const rawIdx = parts.indexOf("raw");
+    if (rawIdx < 2 || !/^[0-9a-f]+$/i.test(parts[1])) return null;
+    let rest = parts.slice(rawIdx + 1);
+    if (rest.length > 1 && /^[0-9a-f]{40}$/i.test(rest[0])) rest = rest.slice(1);
+    const filename = rest.length ? decodeURIComponent(rest[rest.length - 1]) : "status.json";
+    return { apiUrl: `https://api.github.com/gists/${parts[1]}`, filename };
+  }
+  if (u.hostname === "api.github.com" && parts[0] === "gists" && parts.length === 2 && /^[0-9a-f]+$/i.test(parts[1])) {
+    return { apiUrl: `https://api.github.com/gists/${parts[1]}`, filename: "status.json" };
+  }
+  return null;
+}
+
+// apiUrl -> { etag: string | null, bots: object[] | null }
+const gistCache = new Map();
+
+async function fetchGistApi(target) {
+  const cached = gistCache.get(target.apiUrl) || { etag: null, bots: null };
+  const headers = { Accept: GITHUB_ACCEPT };
+  if (cached.etag && cached.bots) headers["If-None-Match"] = cached.etag;
+  // No ?t= here: If-None-Match + cache: "no-store" keeps it fresh without breaking ETag matching.
+  const res = await httpGet(target.apiUrl, headers);
+  if (res.status === 304 && cached.bots) {
+    const etag = res.header("etag");
+    if (etag) cached.etag = etag;
+    gistCache.set(target.apiUrl, cached);
+    return cached.bots;
+  }
+  if (res.status !== 200) {
+    throw new Error(`gist api responded ${res.status}`);
+  }
+  const data = JSON.parse(res.text);
+  const files = data && typeof data === "object" && data.files && typeof data.files === "object" ? data.files : {};
+  let file = files[target.filename];
+  if (!file) {
+    const jsonName = Object.keys(files).find((name) => name.toLowerCase().endsWith(".json"));
+    file = jsonName ? files[jsonName] : null;
+  }
+  if (!file || typeof file.content !== "string") {
+    throw new Error("gist has no status file content");
+  }
+  const bots = parseStatus(JSON.parse(file.content));
+  gistCache.set(target.apiUrl, { etag: res.header("etag") || null, bots });
+  return bots;
 }
 
 /**
@@ -80,6 +171,19 @@ async function fetchStatusAt(url) {
 export async function loadStatus(configuredUrl) {
   const remote = String(configuredUrl || "").trim();
   if (remote) {
+    const gist = gistApiTarget(remote);
+    if (gist) {
+      try {
+        const bots = await fetchGistApi(gist);
+        return {
+          bots,
+          source: { kind: "live", host: "api.github.com" },
+          fetchedAt: Date.now(),
+        };
+      } catch {
+        /* fall through to the original raw URL */
+      }
+    }
     try {
       const bots = await fetchStatusAt(remote);
       return {
@@ -106,7 +210,6 @@ export async function loadStatus(configuredUrl) {
     };
   }
 }
-
 function sameBot(a, b) {
   return a.name === b.name
     && a.role === b.role
