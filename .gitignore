@@ -1,3 +1,11 @@
 node_modules/
 .office-status.lock
 .status.json.*
+node_modules/
+app-web/
+android/app/build/
+android/build/
+android/.gradle/
+android/local.properties
+android/app/src/main/assets/public/
+release/*.apk

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Bot Office</string>
+    <string name="title_activity_main">Bot Office</string>
+    <string name="package_name">com.austinvu.botoffice</string>
+    <string name="custom_url_scheme">com.austinvu.botoffice</string>
+</resources>

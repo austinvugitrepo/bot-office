@@ -1,0 +1,11 @@
+{
+  "appId": "com.austinvu.botoffice",
+  "appName": "Bot Office",
+  "webDir": "app-web",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}
