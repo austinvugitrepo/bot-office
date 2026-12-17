@@ -484,7 +484,7 @@ function makeCoder() {
       point: surface.point,
       normal: surface.normal,
       gap: 0.012,
-      color: 0x0a0a0a,
+      color: 0xffffff,
       ...EYE_PILL,
     });
   }
