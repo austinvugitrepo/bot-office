@@ -19,6 +19,8 @@ import * as THREE from "three";
 
 const UP = new THREE.Vector3(0, 1, 0);
 
+export const STUDIO_BG = 0x1b1815;
+
 // Tunable layout.
 const DESK_YAW = -Math.PI + 0.42; // local -Z points toward (+0.41, 0, +0.91) — facing the +X/+Y/+Z camera
 const COL_X = [-4.55, -2.28, 0, 2.28, 4.55];
@@ -504,6 +506,21 @@ function buildDesk(parent, x, z, index) {
     0.022,
     { shadow: false },
   );
+  // Camera-facing monitor back: dark when the desk is idle, lit with a soft
+  // teal glow while its bot is working (the screen itself faces the bot,
+  // away from the home camera). Driven by characters.js.
+  const backGlowMat = new THREE.MeshStandardMaterial({
+    color: 0x1b1f24,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
+    roughness: 0.45,
+    metalness: 0.1,
+  });
+  const backGlow = addMesh(monitor, new THREE.PlaneGeometry(0.6, 0.26), backGlowMat, 0, 0, -0.021, { shadow: false });
+  backGlow.rotation.y = Math.PI;
+  const screenLight = new THREE.PointLight(0x8ff0e0, 0, 3.2, 1.8);
+  screenLight.position.set(0, 0.05, 0.45);
+  monitor.add(screenLight);
   addMesh(desk, new THREE.BoxGeometry(0.07, 0.14, 0.05), metal, 0, 0.82, -0.45);
   addMesh(desk, new THREE.BoxGeometry(0.22, 0.018, 0.13), metal, 0, 0.776, -0.43);
 
@@ -537,6 +554,8 @@ function buildDesk(parent, x, z, index) {
     position: new THREE.Vector3(x, 0, z).add(seat),
     rotation: DESK_YAW,
     monitorScreenMesh: screen,
+    monitorBackMesh: backGlow,
+    monitorLight: screenLight,
   };
 }
 
@@ -755,6 +774,12 @@ function buildCoffeeBar(parent, x, z) {
   addMesh(g, new THREE.CylinderGeometry(0.085, 0.085, 0.22, 12), glassJar, 0.54, 1.01, -0.04, { shadow: false });
   addMesh(g, new THREE.CylinderGeometry(0.072, 0.072, 0.13, 10), coffeeBean, 0.54, 0.97, -0.04, { shadow: false });
   addMesh(g, new THREE.CylinderGeometry(0.09, 0.09, 0.025, 12), woodDark, 0.54, 1.13, -0.04, { shadow: false });
+
+  // Steam anchor just above the espresso cup (returned in world space).
+  const anchor = new THREE.Object3D();
+  anchor.position.set(-0.34, 1.02, 0.14);
+  g.add(anchor);
+  return anchor;
 }
 
 function buildLoungeNook(parent, x, z) {
@@ -884,6 +909,42 @@ function buildLamp(parent, x, z) {
   g.add(bulb);
 }
 
+function buildSteam(parent, anchor) {
+  anchor.updateWorldMatrix(true, false);
+  const origin = new THREE.Vector3();
+  anchor.getWorldPosition(origin);
+  const puffs = [];
+  for (let i = 0; i < 5; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xfff6ea,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const puff = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), mat);
+    puff.position.copy(origin);
+    parent.add(puff);
+    puffs.push({ mesh: puff, mat, offset: i / 5, drift: i * 1.7 });
+  }
+  return { origin, puffs };
+}
+
+function tickSteam(steam, time) {
+  if (!steam) return;
+  for (const p of steam.puffs) {
+    const u = (time * 0.32 + p.offset) % 1;
+    p.mesh.position.set(
+      steam.origin.x + Math.sin(time * 1.6 + p.drift) * 0.035 * u,
+      steam.origin.y + u * 0.55,
+      steam.origin.z + Math.cos(time * 1.3 + p.drift) * 0.03 * u,
+    );
+    const fade = Math.sin(Math.PI * u);
+    p.mat.opacity = 0.42 * fade;
+    p.mesh.scale.setScalar(0.6 + u * 1.3);
+  }
+}
+
 function addLights(scene) {
   const hemi = new THREE.HemisphereLight(0xf6f9ff, 0xc9b089, 0.92);
   scene.add(hemi);
@@ -911,27 +972,55 @@ function addLights(scene) {
 }
 
 /**
+ * Hangout spots for bots that are not working. (x, z) is where the bot's
+ * root stands (same meaning as a desk slot's chair position), y lifts the
+ * root when the bot sits on furniture, and yaw follows the desk convention
+ * (the bot's face points along root local -Z).
+ *
+ * Layout notes (world units): desk + chair footprints occupy roughly
+ * z in [-3.18, -1.49] (back row) and [0.42, 2.11] (front row), x in [-5.46, 5.39].
+ * The open lanes are the back lane (z ~ -4), the middle aisle (z ~ -0.5),
+ * the front lane (z ~ 3), and the west (x ~ -5.95) / east (x ~ 5.9) strips.
+ */
+const FACE_PX = Math.PI / 2; // face +X
+const FACE_NX = -Math.PI / 2; // face -X
+const FACE_NZ = 0; // face -Z
+const FACE_PZ = Math.PI; // face +Z
+
+export const HANGOUT_SPOTS = [
+  // Loveseat at (6.77, 1.55), faces -X. Cushion top y = 0.40.
+  { id: "couch-a", kind: "couch", label: "on the couch", x: 6.6, y: 0.1, z: 1.19, yaw: FACE_NX - 0.3 },
+  { id: "couch-b", kind: "couch", label: "on the couch", x: 6.6, y: 0.1, z: 1.91, yaw: FACE_NX + 0.3 },
+  // Walnut coffee bar at x = -6.82 (espresso machine toward z = 0.44).
+  { id: "coffee-a", kind: "coffee", label: "getting coffee", x: -5.92, y: 0, z: 0.5, yaw: FACE_NX },
+  { id: "coffee-b", kind: "coffee", label: "coffee chat", x: -5.92, y: 0, z: -0.5, yaw: FACE_NX + 0.55 },
+  // Water cooler at (-6.78, 2.05).
+  { id: "cooler-a", kind: "cooler", label: "water cooler", x: -5.98, y: 0, z: 1.62, yaw: FACE_NX - 0.5 },
+  { id: "cooler-b", kind: "cooler", label: "water cooler", x: -5.98, y: 0, z: 2.62, yaw: FACE_NX + 0.55 },
+  // Sprint whiteboard at (0.35, -5.39) on the north wall.
+  { id: "whiteboard-a", kind: "whiteboard", label: "sprint board", x: -0.2, y: 0, z: -4.2, yaw: FACE_NZ + 0.12 },
+  { id: "whiteboard-b", kind: "whiteboard", label: "sprint board", x: 0.95, y: 0, z: -4.2, yaw: FACE_NZ - 0.12 },
+  // Bookcase at (5.45, -5.12) on the north wall.
+  { id: "bookcase-a", kind: "bookcase", label: "bookcase", x: 5.0, y: 0, z: -4.1, yaw: FACE_NZ - 0.35 },
+  { id: "bookcase-b", kind: "bookcase", label: "bookcase", x: 6.0, y: 0, z: -4.1, yaw: FACE_NZ + 0.3 },
+  // Lounge coffee table (5.87, 1.55) and round rug.
+  { id: "lounge-a", kind: "lounge", label: "chatting", x: 5.95, y: 0, z: 2.95, yaw: FACE_PZ + 0.35 },
+  { id: "lounge-b", kind: "lounge", label: "chatting", x: 6.0, y: 0, z: 0.05, yaw: FACE_PZ - 0.6 },
+];
+
+/**
  * @param {THREE.Scene} scene
  * @returns {{ position: THREE.Vector3, rotation: number, monitorScreenMesh: THREE.Mesh }[]}
  */
 export function createOffice(scene) {
-  scene.background = new THREE.Color(0xbcd6e6);
+  // Warm, rich dark studio backdrop so the cutaway office reads as a diorama
+  // instead of floating in a pale empty void.
+  scene.background = new THREE.Color(STUDIO_BG);
+  scene.fog = new THREE.Fog(STUDIO_BG, 34, 70);
 
   const room = new THREE.Group();
   room.name = "office";
   scene.add(room);
-
-  // Exterior terrace / ground
-  const yard = addMesh(
-    room,
-    new THREE.BoxGeometry(64, 0.2, 64),
-    new THREE.MeshStandardMaterial({ color: 0xc5d2be, roughness: 1, metalness: 0 }),
-    0,
-    -0.22,
-    0,
-    { shadow: false },
-  );
-  yard.receiveShadow = true;
 
   // Warm hardwood plank floor
   const floorMat = new THREE.MeshStandardMaterial({
@@ -944,6 +1033,12 @@ export function createOffice(scene) {
   // Crisp floor slab edge trim
   addMesh(room, new THREE.BoxGeometry(15.08, 0.18, 0.08), woodDark, 0, -0.08, 5.17, { shadow: false });
   addMesh(room, new THREE.BoxGeometry(0.08, 0.18, 10.88), woodDark, 7.52, -0.08, -0.25, { shadow: false });
+
+  // Architectural diorama base: a dark walnut plinth hugging the floor slab
+  // (flush with the wall backs) with a thin brass inlay line.
+  const plinthMat = new THREE.MeshStandardMaterial({ color: 0x3a271a, roughness: 0.62, metalness: 0.06 });
+  addMesh(room, new THREE.BoxGeometry(15.36, 0.34, 11.16), plinthMat, 0, -0.33, -0.25, { shadow: false });
+  addMesh(room, new THREE.BoxGeometry(15.4, 0.025, 11.2), brass, 0, -0.2, -0.25, { shadow: false });
 
   // Sunlit sky-and-horizon window material
   const skyMat = new THREE.MeshStandardMaterial({
@@ -993,7 +1088,8 @@ export function createOffice(scene) {
 
   // Perimeter office zones
   const serverLeds = buildServerRack(room, -6.55, -4.65);
-  buildCoffeeBar(room, -6.82, 0.1);
+  const steamAnchor = buildCoffeeBar(room, -6.82, 0.1);
+  const steam = buildSteam(room, steamAnchor);
   buildCooler(room, -6.78, 2.05);
   buildBookshelf(room, 5.45, -5.12);
   buildLoungeNook(room, 6.45, 1.55);
@@ -1018,7 +1114,10 @@ export function createOffice(scene) {
     }
     clockHands.minHand.rotation.z = -time * 0.04;
     clockHands.hourHand.rotation.z = -1.8 - time * 0.0033;
+    tickSteam(steam, time);
   };
+
+  slots.hangoutSpots = HANGOUT_SPOTS.map((spot) => ({ ...spot }));
 
   return slots;
 }

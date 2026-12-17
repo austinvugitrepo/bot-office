@@ -164,6 +164,37 @@ function makeBubbleCanvas(task) {
   return canvas;
 }
 
+const ACTIVITY_COLORS = {
+  couch: "rgba(176, 96, 62, 0.95)",
+  coffee: "rgba(128, 80, 44, 0.95)",
+  cooler: "rgba(44, 112, 150, 0.95)",
+  whiteboard: "rgba(52, 118, 110, 0.95)",
+  bookcase: "rgba(112, 78, 140, 0.95)",
+  lounge: "rgba(150, 112, 40, 0.95)",
+  stroll: "rgba(70, 76, 86, 0.95)",
+};
+
+function makeActivityCanvas(text, kind) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1024;
+  canvas.height = 320;
+  const g = canvas.getContext("2d");
+  g.clearRect(0, 0, 1024, 320);
+  g.fillStyle = ACTIVITY_COLORS[kind] || ACTIVITY_COLORS.stroll;
+  roundRect(g, 24, 48, 976, 224, 112);
+  g.fill();
+  g.strokeStyle = "rgba(255, 250, 244, 0.55)";
+  g.lineWidth = 10;
+  roundRect(g, 24, 48, 976, 224, 112);
+  g.stroke();
+  g.fillStyle = "#fffaf4";
+  g.font = "bold 132px sans-serif";
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillText(fitText(g, text || "", 880), 512, 164);
+  return canvas;
+}
+
 function makeAwayCanvas() {
   const canvas = document.createElement("canvas");
   canvas.width = 1024;
@@ -881,14 +912,20 @@ async function loadImage(url) {
   return createImageBitmap(blob);
 }
 
+const screenTint = new THREE.Color();
+
 function setScreen(screenMat, mode, time, phase) {
   if (!screenMat) return;
   if (mode === "working") {
-    const flick = 0.75 + 0.25 * Math.sin(time * 11 + phase);
-    screenMat.color.setHex(0xecfff9);
-    screenMat.emissive.setHex(flick > 0.9 ? 0xd4fff8 : 0x8ee6da);
+    // Busy scrolling code with a lively emissive pulse and a slow hue drift.
+    const flick = 1.25 + 0.35 * Math.sin(time * 9 + phase) + 0.15 * Math.sin(time * 23 + phase * 2);
+    screenTint.setHSL((0.46 + 0.08 * Math.sin(time * 0.7 + phase)) % 1, 0.75, 0.7);
+    screenMat.color.setHex(0xf2fffb);
+    screenMat.emissive.copy(screenTint);
     screenMat.emissiveIntensity = flick;
-    if (screenMat.map) screenMat.map.offset.y = (time * 0.22 + phase) % 1;
+    if (screenMat.map) {
+      screenMat.map.offset.y = (time * (0.35 + 0.2 * Math.max(0, Math.sin(time * 0.9 + phase))) + phase) % 1;
+    }
   } else if (mode === "idle") {
     screenMat.color.setHex(0x1c2826);
     screenMat.emissive.setHex(0x102220);
@@ -976,14 +1013,53 @@ export function createCharacter(bot, slot, audience) {
   labels.add(bubble);
 
   const away = sprite(makeAwayCanvas(), 0.92);
-  away.position.set(0.62, 0.16, 0);
+  // Activity pill sits just above the name tag so it never covers the name.
+  away.position.set(0, NAME_Y - HOVER_Y + 0.4, 0);
   away.visible = false;
   labels.add(away);
 
-  const screenMat = slot.monitorScreenMesh ? slot.monitorScreenMesh.material : null;
+  let screenGlow = null;
+  let mug = null;
+  // Tiny coffee mug held while hanging out at the coffee bar.
+  mug = new THREE.Group();
+  const mugBody = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.075, 0.065, 0.13, 12),
+    new THREE.MeshStandardMaterial({ color: 0xf4efe6, roughness: 0.35, metalness: 0.04 }),
+  );
+  const mugTop = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.06, 0.06, 0.01, 12),
+    new THREE.MeshStandardMaterial({ color: 0x4a2a18, roughness: 0.6 }),
+  );
+  mugTop.position.y = 0.066;
+  const mugHandle = new THREE.Mesh(
+    new THREE.TorusGeometry(0.04, 0.012, 6, 12),
+    new THREE.MeshStandardMaterial({ color: 0xf4efe6, roughness: 0.35 }),
+  );
+  mugHandle.position.x = 0.085;
+  mug.add(mugBody, mugTop, mugHandle);
+  mug.position.set(0.36, -0.2, 0.2);
+  mug.visible = false;
+  model.group.add(mug);
+
+  const backMesh = slot.monitorBackMesh || null;
+  const backMat = backMesh ? backMesh.material : null;
+  const monitorLight = slot.monitorLight || null;
+  const screenMesh = slot.monitorScreenMesh || null;
+  const screenMat = screenMesh ? screenMesh.material : null;
+  if (screenMesh && screenMesh.parent) {
+    // Soft glow spilling from an active monitor.
+    screenGlow = new THREE.PointLight(0x9ff5e6, 0, 2.4, 2);
+    screenGlow.position.copy(screenMesh.position);
+    screenGlow.position.z += 0.25;
+    screenMesh.parent.add(screenGlow);
+  }
   const phase = (hueFromId(bot.id) / 360) * Math.PI * 2;
 
   let state = "idle";
+  // Life pose driven by main.js: mode "desk" | "dwell" | "walk".
+  const life = { mode: "desk", kind: "desk", seated: false, walkPhase: 0 };
+
+  let activityText = "";
   let task = bot.task || "";
   let ghost = false;
   let disposed = false;
@@ -1021,11 +1097,24 @@ export function createCharacter(bot, slot, audience) {
     attempt();
   }
 
+  function refreshPill() {
+    // Idle / away bots stay full opacity and lively; instead of a dull
+    // "away" pill they show what they are doing around the office.
+    setGhost(false);
+    if (state === "working") {
+      away.visible = false;
+      return;
+    }
+    if (life.mode === "desk") {
+      away.visible = false;
+      return;
+    }
+    away.visible = true;
+  }
+
   function apply(next) {
     state = next.state || "idle";
-    const awayNow = state === "away";
-    setGhost(awayNow);
-    away.visible = awayNow;
+    refreshPill();
     bubble.visible = state === "working";
     nameSprite.visible = true;
 
@@ -1046,39 +1135,128 @@ export function createCharacter(bot, slot, audience) {
     setScreen(screenMat, state, 0, phase);
   }
 
-  function step(time) {
-    let speed = 1.6;
-    let amp = 0.03;
-    if (state === "working") {
-      speed = 3.6;
-      amp = 0.055;
-    } else if (state === "away") {
-      speed = 0.7;
-      amp = 0.014;
-    }
-    const wave = Math.sin(time * speed + phase);
-    hover.position.y = HOVER_Y + wave * amp;
+  function deskShadow() {
+    shadow.position.y = SHADOW_Y;
+  }
 
-    if (state === "working") {
-      const stretch = 1 + wave * 0.08;
-      const lateral = 1 / Math.sqrt(stretch);
-      model.group.scale.set(lateral, stretch, lateral);
-      model.group.rotation.z = Math.sin(time * 2.2 + phase) * 0.1;
-      model.group.rotation.x = Math.sin(time * 1.7 + phase) * 0.045;
+  function step(time, dt) {
+    const working = state === "working" && life.mode === "desk";
+    let bob = 0;
+    let sx = 1;
+    let sy = 1;
+    let rx = 0;
+    let ry = 0;
+    let rz = 0;
+    let lift = 0;
+
+    if (life.mode === "walk") {
+      // Cute rhythmic hop-stroll: arc up on every hop, squash on landing,
+      // lean forward into the direction of travel.
+      const hop = Math.abs(Math.sin(life.walkPhase));
+      lift = hop * 0.26;
+      sy = 1 + (hop - 0.45) * 0.16;
+      sx = 1 / Math.sqrt(sy);
+      rx = 0.16;
+      rz = Math.sin(life.walkPhase) * 0.08;
+    } else if (working) {
+      // Typing bursts (fast bob + squash) alternating with reading pauses.
+      const cycle = (time * 0.23 + phase / (Math.PI * 2)) % 1;
+      const burst = cycle < 0.68 ? 1 : 0.18;
+      const typeSpeed = 11 + 3 * Math.sin(phase);
+      const tap = Math.sin(time * typeSpeed + phase);
+      bob = tap * 0.05 * burst + Math.sin(time * 1.6 + phase) * 0.02;
+      const stretch = 1 + tap * 0.07 * burst;
+      sy = stretch;
+      sx = 1 / Math.sqrt(stretch);
+      // Forward focus lean toward the monitor (local -Z of root = model... hover flips).
+      rx = -(0.1 + 0.05 * burst) + Math.sin(time * 1.9 + phase) * 0.03;
+      // Side-to-side scan as if reading across the screen / glancing at notes.
+      ry = Math.sin(time * 0.85 + phase) * 0.26 + Math.sin(time * 2.3 + phase * 1.7) * 0.06 * burst;
+      rz = Math.sin(time * 2.6 + phase) * 0.07 * burst;
+      // Periodic "aha!" hop and a brief happy swivel, staggered per bot.
+      const period = 6.5 + (phase % 1.7);
+      const t = (time + phase * 1.3) % period;
+      if (t < 0.55) {
+        const u = t / 0.55;
+        lift = Math.sin(Math.PI * u) * 0.3;
+        rz += Math.sin(Math.PI * 2 * u) * 0.18;
+      }
+      const t2 = (time + phase * 2.1 + 3.1) % (period + 2.3);
+      if (t2 < 0.9) {
+        const u = t2 / 0.9;
+        ry += Math.sin(Math.PI * u) * 0.55 * (phase > Math.PI ? 1 : -1);
+      }
+    } else if (life.mode === "dwell") {
+      const k = life.kind;
+      if (k === "couch") {
+        // Relaxed lean-back sway, cozy bob, occasional look-around.
+        bob = Math.sin(time * 1.1 + phase) * 0.035;
+        rx = 0.16 + Math.sin(time * 0.8 + phase) * 0.05;
+        rz = Math.sin(time * 0.7 + phase) * 0.09;
+        ry = Math.sin(time * 0.35 + phase) * 0.3;
+      } else if (k === "coffee") {
+        // Bouncy sipping / chatting bob.
+        const b = Math.abs(Math.sin(time * 2.4 + phase));
+        lift = b * 0.09;
+        rx = 0.08 + Math.max(0, Math.sin(time * 1.2 + phase)) * 0.16;
+        ry = Math.sin(time * 0.9 + phase) * 0.22;
+      } else if (k === "cooler") {
+        lift = Math.abs(Math.sin(time * 2.0 + phase)) * 0.07;
+        ry = Math.sin(time * 1.3 + phase) * 0.38;
+        rz = Math.sin(time * 1.3 + phase) * 0.06;
+      } else if (k === "whiteboard") {
+        // Nodding and pondering tilt, looking up at the board.
+        rx = -0.2 + Math.sin(time * 1.5 + phase) * 0.07;
+        rz = 0.12 + Math.sin(time * 0.6 + phase) * 0.1;
+        bob = Math.sin(time * 1.2 + phase) * 0.025;
+      } else if (k === "bookcase") {
+        // Curious lean / tilt browsing the shelves.
+        rz = Math.sin(time * 0.55 + phase) * 0.24;
+        rx = -0.08 + Math.sin(time * 1.1 + phase) * 0.05;
+        ry = Math.sin(time * 0.4 + phase) * 0.18;
+        bob = Math.sin(time * 1.4 + phase) * 0.03;
+      } else {
+        // Lounge: cheerful idle bounce and look-around.
+        lift = Math.abs(Math.sin(time * 2.2 + phase)) * 0.1;
+        ry = Math.sin(time * 0.7 + phase) * 0.4;
+        rz = Math.sin(time * 1.8 + phase) * 0.05;
+      }
     } else {
-      model.group.scale.set(1, 1, 1);
-      model.group.rotation.set(0, 0, 0);
+      bob = Math.sin(time * 1.6 + phase) * 0.03;
     }
 
-    const upness = amp > 0 ? (wave + 1) / 2 : 0;
-    shadow.scale.setScalar(1.05 - upness * 0.24);
-    shadowMat.opacity = (state === "away" ? 0.22 : 0.7) * (1 - upness * 0.38);
-    if (state === "working") {
-      bubble.position.y = bubbleBaseY + Math.sin(time * 2.2 + phase) * 0.03;
-    } else {
-      bubble.position.y = bubbleBaseY;
+    const baseY = life.seated ? HOVER_Y - 0.42 : HOVER_Y;
+    hover.position.y = baseY + bob + lift;
+    model.group.scale.set(sx, sy, sx);
+    model.group.rotation.set(rx, ry, rz);
+    mug.visible = life.mode === "dwell" && life.kind === "coffee";
+
+    // Shadow follows the floor / cushion under the bot.
+    shadow.position.y = life.seated ? 0.415 : life.mode === "desk" ? SHADOW_Y : 0.03;
+    const air = Math.min(1, lift / 0.3);
+    shadow.scale.setScalar((life.mode === "desk" ? 1.05 : 0.95) - air * 0.25);
+    shadowMat.opacity = 0.7 * (1 - air * 0.4);
+
+    bubble.position.y = working ? bubbleBaseY + Math.sin(time * 2.2 + phase) * 0.03 : bubbleBaseY;
+
+    const screenMode = working ? "working" : "idle";
+    setScreen(screenMat, screenMode, time, phase);
+    if (screenGlow) screenGlow.intensity = 0;
+    if (backMat) {
+      if (working) {
+        const pulse = 1.5 + 0.45 * Math.sin(time * 6 + phase) + 0.2 * Math.sin(time * 17 + phase);
+        backMat.color.setHex(0x1d4a46);
+        backMat.emissive.setHSL((0.47 + 0.06 * Math.sin(time * 0.8 + phase)) % 1, 0.8, 0.55);
+        backMat.emissiveIntensity = pulse;
+      } else {
+        backMat.color.setHex(0x1b1f24);
+        backMat.emissive.setHex(0x000000);
+        backMat.emissiveIntensity = 0;
+      }
     }
-    setScreen(screenMat, state, time, phase);
+    if (monitorLight) {
+      monitorLight.intensity = working ? 2.2 + 0.7 * Math.sin(time * 6 + phase) : 0;
+    }
   }
 
   apply(bot);
@@ -1091,6 +1269,25 @@ export function createCharacter(bot, slot, audience) {
     tick(time, dt) {
       step(time, dt);
     },
+    /** Called by the life controller in main.js. */
+    setLife(mode, kind, seated) {
+      life.mode = mode;
+      life.kind = kind || mode;
+      life.seated = !!seated;
+      refreshPill();
+    },
+    setWalkPhase(v) {
+      life.walkPhase = v;
+    },
+    setActivity(text, kind) {
+      const next = text || "";
+      if (next === activityText) return;
+      activityText = next;
+      replaceSpriteMap(away, makeActivityCanvas(next, kind), Math.max(0.92, 0.2 + next.length * 0.13));
+    },
+    get deskSlot() {
+      return slot;
+    },
     focusPoint(out) {
       hover.getWorldPosition(out);
       return out;
@@ -1099,6 +1296,10 @@ export function createCharacter(bot, slot, audience) {
       disposed = true;
       window.clearTimeout(retryTimer);
       setScreen(screenMat, "away", 0, phase);
+      if (screenGlow) {
+        screenGlow.intensity = 0;
+        screenGlow.parent?.remove(screenGlow);
+      }
       disposeTree(root);
     },
   };

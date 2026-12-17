@@ -5,7 +5,8 @@ import { createCharacter } from "./characters.js";
 import { createHud } from "./hud.js";
 import { pollStatus } from "./status.js";
 import { loadStatusUrl } from "./settings.js";
-import { applyFrame, applyProjection, projectionFor, solveFrame } from "./camera.js";
+import { applyFrame, applyProjection, officeProjectionFor, solveFrame, solveOfficeFrame, fitRoomDistance } from "./camera.js";
+import { createLife } from "./life.js";
 
 /**
  * Bootstrap: renderer, orbit controls, desk assignment, and the status poll.
@@ -36,11 +37,12 @@ const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 80);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
-controls.minPolarAngle = 0.28;
-// Stay above the horizon so the camera cannot swing through the floor.
-controls.maxPolarAngle = Math.PI / 2 - 0.08;
-controls.minDistance = 3.5;
-controls.maxDistance = 48;
+controls.minPolarAngle = 0.32;
+// Stay well above the horizon so the camera cannot swing through the floor
+// or look out past the room into the backdrop.
+controls.maxPolarAngle = Math.PI / 2 - 0.42;
+controls.minDistance = 4.5;
+controls.maxDistance = 30;
 controls.screenSpacePanning = false;
 controls.zoomSpeed = 0.85;
 controls.rotateSpeed = 0.75;
@@ -48,6 +50,8 @@ controls.touches.ONE = THREE.TOUCH.ROTATE;
 controls.touches.TWO = THREE.TOUCH.DOLLY_PAN;
 
 const slots = createOffice(scene);
+const life = createLife(slots);
+window.__botOfficeLife = life; // debug hook for headless checks
 const audience = new THREE.Vector3();
 
 // Front row first (largest Z, nearest the home camera), each row packed
@@ -129,10 +133,35 @@ function viewportOpts() {
   return { width, height, sheetCover };
 }
 
-function frameTo(positions) {
-  const solution = solveFrame(positions, viewportOpts());
+// v1.2: the default / Recenter view frames the whole contained office.
+function frameTo(_positions) {
+  const solution = solveOfficeFrame(viewportOpts());
   applyFrame(camera, controls, solution);
   audience.copy(camera.position);
+  updateZoomLimit();
+}
+
+function updateZoomLimit() {
+  // Never let the user dolly out past the fitted office view (plus a hair),
+  // so the dark studio backdrop never turns into wasted empty space.
+  const fit = fitRoomDistance(viewportOpts());
+  controls.maxDistance = Math.max(controls.minDistance + 1, fit * 1.04);
+}
+
+// Keep the orbit target inside the office floor so panning cannot drift
+// the view off into the backdrop.
+const TARGET_BOUNDS = { minX: -6.4, maxX: 6.4, minZ: -4.8, maxZ: 4.4, minY: 0.2, maxY: 2.2 };
+function clampTarget() {
+  const t = controls.target;
+  const cx = Math.min(TARGET_BOUNDS.maxX, Math.max(TARGET_BOUNDS.minX, t.x));
+  const cy = Math.min(TARGET_BOUNDS.maxY, Math.max(TARGET_BOUNDS.minY, t.y));
+  const cz = Math.min(TARGET_BOUNDS.maxZ, Math.max(TARGET_BOUNDS.minZ, t.z));
+  if (cx !== t.x || cy !== t.y || cz !== t.z) {
+    camera.position.x += cx - t.x;
+    camera.position.y += cy - t.y;
+    camera.position.z += cz - t.z;
+    t.set(cx, cy, cz);
+  }
 }
 
 function resize() {
@@ -142,7 +171,8 @@ function resize() {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(w, h, false);
   if (autoFrame) frameTo(currentPositions());
-  else applyProjection(camera, projectionFor(viewportOpts()));
+  else applyProjection(camera, officeProjectionFor(viewportOpts()));
+  updateZoomLimit();
 }
 
 function spawn(bot) {
@@ -156,11 +186,13 @@ function spawn(bot) {
   scene.add(character.root);
   occupied[index] = character;
   byId.set(bot.id, character);
+  life.add(bot.id, character, slots[index], index, bot.state, index);
 }
 
 function refresh(bot) {
   const character = byId.get(bot.id);
   if (character) character.apply(bot);
+  life.setState(bot.id, bot.state);
 }
 
 function despawn(id) {
@@ -168,6 +200,7 @@ function despawn(id) {
   const character = byId.get(id);
   byId.delete(id);
   if (!character) return;
+  life.remove(id);
   const index = occupied.indexOf(character);
   if (index >= 0) occupied[index] = null;
   scene.remove(character.root);
@@ -202,6 +235,7 @@ function compact(bots) {
     if (byId.get(bot.id)) despawn(bot.id);
     if (!byId.has(bot.id)) byId.set(bot.id, null);
   }
+  for (const bot of seated) life.setState(bot.id, bot.state);
 }
 
 const focusPoint = new THREE.Vector3();
@@ -214,11 +248,12 @@ function focusBot(id) {
   focus = null;
   const index = occupied.indexOf(character);
   const anchor = index >= 0 ? slots[index].position : focusPoint;
-  if (index < 0) character.focusPoint(anchor);
+  character.focusPoint(anchor);
+  anchor.y = Math.max(0.6, anchor.y - 0.5);
   const fromOffset = camera.position.clone().sub(controls.target);
   const direction = fromOffset.lengthSq() > 0.25 ? fromOffset : null;
   const solution = solveFrame([anchor], viewportOpts(), direction);
-  applyProjection(camera, solution);
+  applyProjection(camera, officeProjectionFor(viewportOpts()));
   focus = {
     id,
     u: 0,
@@ -277,7 +312,19 @@ function onStatus(bots, diff, meta) {
   }
 }
 
-subscription = pollStatus(onStatus, loadStatusUrl);
+let gotStatus = false;
+subscription = pollStatus((bots, diff, meta) => {
+  onStatus(bots, diff, meta);
+  if (!gotStatus) {
+    gotStatus = true;
+    life.finishInitial();
+  }
+}, loadStatusUrl);
+// If the first status payload is slow, still place bots after a short grace period.
+window.setTimeout(() => {
+  gotStatus = true;
+  life.finishInitial();
+}, 8000);
 
 resize();
 window.addEventListener("resize", resize);
@@ -289,11 +336,13 @@ function animate() {
   const dt = Math.min(clock.getDelta(), 0.05);
   const time = clock.elapsedTime;
   slots.tick?.(time);
+  life.update(dt);
   for (const character of occupied) {
     if (character) character.tick(time, dt);
   }
   stepFocus(dt);
   controls.update();
+  clampTarget();
   renderer.render(scene, camera);
 }
 

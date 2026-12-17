@@ -273,3 +273,145 @@ export function applyFrame(camera, controls, solution) {
   controls.target.copy(solution.target);
   controls.update();
 }
+
+/* -------------------------------------------------------------------------
+ * v1.2: contained office framing.
+ *
+ * The default view frames the whole cutaway office (floor slab + walls +
+ * floating name tags) so the room fills the viewport, shifted clear of the
+ * desktop sidebar / mobile bottom sheet. The home direction stays in the
+ * +X/+Y/+Z octant.
+ * ---------------------------------------------------------------------- */
+
+export const HOME_DIRECTION = HOME_DIR.clone();
+// Slightly higher vantage for the contained office view so the floor reads
+// larger on tall phone screens (less empty backdrop above / below the room).
+const OFFICE_DIR = new THREE.Vector3(0.42, 1.18, 1.25).normalize();
+
+// Office floor slab: x in [-7.5, 7.5], z in [-5.65, 5.15]; walls up to ~2.93.
+const ROOM_BOX = new THREE.Box3(
+  new THREE.Vector3(-7.62, -0.52, -5.78),
+  new THREE.Vector3(7.66, 2.75, 5.3),
+);
+// Slightly smaller box used to size the orbit zoom-out limit.
+const ROOM_FIT_MARGIN = 1.0;
+
+const roomScratch = new THREE.PerspectiveCamera(40, 1, 0.08, 200);
+
+function roomProfile(width, height, sheetCover) {
+  const narrow = width <= SHEET_MAX_WIDTH;
+  if (narrow) {
+    const sheet = Math.min(0.62, Math.max(0, sheetCover || 0));
+    const visibleBottom = 2 * sheet - 1;
+    return {
+      fov: 42,
+      biasX: 0,
+      biasY: sheet,
+      xMin: -0.97,
+      xMax: 0.97,
+      yMin: visibleBottom + 0.02,
+      yMax: 0.97,
+    };
+  }
+  // Desktop: the left panel covers roughly the left 28% of a 1280px window.
+  const sidebar = Math.min(0.62, (368 / width) * 2);
+  return {
+    fov: 36,
+    biasX: sidebar / 2,
+    biasY: 0.0,
+    xMin: -1 + sidebar + 0.015,
+    xMax: 0.985,
+    yMin: -0.97,
+    yMax: 0.97,
+  };
+}
+
+function roomViewOffset(profile, width, height) {
+  return {
+    fullWidth: Math.max(1, width),
+    fullHeight: Math.max(1, height),
+    offsetX: (-profile.biasX * Math.max(1, width)) / 2,
+    offsetY: (profile.biasY * Math.max(1, height)) / 2,
+  };
+}
+
+function roomMeasure(distance, dir, offset, profile, aspect, box) {
+  box.getCenter(center);
+  roomScratch.fov = profile.fov;
+  roomScratch.aspect = aspect;
+  roomScratch.setViewOffset(offset.fullWidth, offset.fullHeight, offset.offsetX, offset.offsetY, offset.fullWidth, offset.fullHeight);
+  roomScratch.position.copy(center).addScaledVector(dir, distance);
+  roomScratch.lookAt(center);
+  roomScratch.updateMatrixWorld(true);
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < 8; i++) {
+    corner.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z);
+    projected.copy(corner).project(roomScratch);
+    if (projected.z < -1 || projected.z > 1) return { inside: false };
+    minX = Math.min(minX, projected.x);
+    maxX = Math.max(maxX, projected.x);
+    minY = Math.min(minY, projected.y);
+    maxY = Math.max(maxY, projected.y);
+  }
+  const inside = minX >= profile.xMin && maxX <= profile.xMax && minY >= profile.yMin && maxY <= profile.yMax;
+  return { inside, minX, maxX, minY, maxY };
+}
+
+/** Closest distance at which `box` fits inside the profile's safe rect. */
+export function fitRoomDistance(viewport, direction, box = ROOM_BOX) {
+  const width = Math.max(viewport.width || 1, 1);
+  const height = Math.max(viewport.height || 1, 1);
+  const profile = roomProfile(width, height, viewport.sheetCover || 0);
+  const offset = roomViewOffset(profile, width, height);
+  const dir = direction ? direction.clone() : OFFICE_DIR.clone();
+  if (dir.lengthSq() < 1e-8) dir.copy(OFFICE_DIR);
+  dir.normalize();
+  const aspect = width / height;
+  let lo = 4;
+  let hi = 80;
+  for (let i = 0; i < 28; i++) {
+    const mid = (lo + hi) / 2;
+    if (roomMeasure(mid, dir, offset, profile, aspect, box).inside) hi = mid;
+    else lo = mid;
+  }
+  return hi;
+}
+
+/**
+ * Default / Recenter frame: the whole office fitted into the visible area.
+ * @param {{ width: number, height: number, sheetCover?: number }} viewport
+ * @param {THREE.Vector3} [direction]
+ */
+export function solveOfficeFrame(viewport, direction) {
+  const width = Math.max(viewport.width || 1, 1);
+  const height = Math.max(viewport.height || 1, 1);
+  const profile = roomProfile(width, height, viewport.sheetCover || 0);
+  const offset = roomViewOffset(profile, width, height);
+  const dir = direction ? direction.clone() : OFFICE_DIR.clone();
+  if (dir.lengthSq() < 1e-8) dir.copy(OFFICE_DIR);
+  dir.normalize();
+  // Phones: let the outer floor corners slip just past the side edges so the
+  // room fills the band above the bottom sheet instead of floating small.
+  const margin = width <= SHEET_MAX_WIDTH ? 0.9 : ROOM_FIT_MARGIN;
+  const distance = fitRoomDistance(viewport, dir) * margin;
+  ROOM_BOX.getCenter(center);
+  const lookTarget = center.clone();
+  return {
+    position: lookTarget.clone().addScaledVector(dir, distance),
+    target: lookTarget,
+    fov: profile.fov,
+    aspect: width / height,
+    distance,
+    viewOffset: offset,
+  };
+}
+
+export function officeProjectionFor(viewport) {
+  const width = Math.max(viewport.width || 1, 1);
+  const height = Math.max(viewport.height || 1, 1);
+  const profile = roomProfile(width, height, viewport.sheetCover || 0);
+  return { fov: profile.fov, aspect: width / height, viewOffset: roomViewOffset(profile, width, height) };
+}
