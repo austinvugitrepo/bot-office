@@ -288,6 +288,7 @@ function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
   const time = clock.elapsedTime;
+  slots.tick?.(time);
   for (const character of occupied) {
     if (character) character.tick(time, dt);
   }
