@@ -1,7 +1,7 @@
 /** Status URL persisted for the page. */
 
-/** Default live status feed (HTTPS tunnel from the bots' box to localhost:8787). */
-export const DEFAULT_STATUS_URL = "";
+/** Default live status feed (public GitHub Gist raw status.json). Bundled ./status.json stays the fallback. */
+export const DEFAULT_STATUS_URL = "https://gist.githubusercontent.com/austinvugitrepo/b1c5795d834443e72e5a027e02c450bf/raw/status.json";
 /** Stored value meaning "use the bundled ./status.json". */
 const BUNDLED = "bundled";
 
