@@ -1,0 +1,39 @@
+I'll build Bot Office as a static Three.js page and start by reading the 3D frame conventions plus what's already in the project.
+
+Avatars are already in the repo. Next I’ll vendor Three.js and check how the page should be served so the office, bots, and HUD can be verified in a browser.
+
+Three.js is vendored and only imports `three`, so the page can stay a set of static modules. Next I’ll add the office, bots, HUD, and status helper.
+
+The status helper works. I’m putting the seated pose on the chairs—legs were starting under the floor—then I’ll restore the seed data and check the page in a browser.
+
+Bot Office is a static Three.js page. Serve it from this directory and open the root:
+
+```bash
+python3 -m http.server 8080
+```
+
+Grok is at a desk, working, with a glowing monitor and a speech bubble. Coder is idle at the next desk. The panel lists both. On a phone it becomes a bottom sheet. Tap a row to move the camera onto that bot. Drag to orbit. The camera stays above the floor.
+
+**Files**
+
+- `index.html` — import map for the vendored Three.js build
+- `css/style.css` — roster panel and phone bottom sheet
+- `js/main.js` — renderer, camera, orbit controls, resize, animation, polling
+- `js/office.js` — cutaway office and 10 desk slots
+- `js/characters.js` — seated bots, faces, name tags, bubbles, monitor glow
+- `js/hud.js` — the overlay
+- `js/status.js` — cache-busted fetch and diff
+- `status.json` — Grok and Coder
+- `bin/office-status` — add or update a bot
+- `vendor/three/three.module.js` and `vendor/three/addons/controls/OrbitControls.js` — Three.js 0.170.0
+- `README.md`, `.gitignore`, `package.json`, `package-lock.json`
+
+Add another bot by dropping `assets/avatars/<id>.png` and running the helper. The README lists Job Hunter, Deals Finder, Google Guy, Tutor, Writer, Doomscroller, and System Admin:
+
+```bash
+bin/office-status writer working "Drafting the notes" --name "Writer" --role "Writer"
+```
+
+The page picks the change up within a few seconds. A missing picture shows initials and swaps to the real image once the file is there.
+
+The preview server used to check the page has stopped. The Bot Office files are unchanged and still ready to serve with `python3 -m http.server 8080`.

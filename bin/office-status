@@ -1,0 +1,121 @@
+#!/bin/sh
+# Update one bot in status.json (or append it). POSIX sh + jq.
+# Usage: office-status <id> <state> "<task>" [--name NAME] [--role ROLE]
+# state is working, idle, or away. Writes atomically next to this repo's status.json.
+
+set -eu
+
+usage() {
+  echo "Usage: office-status <id> <state> \"<task>\" [--name NAME] [--role ROLE]" >&2
+  echo "  state: working | idle | away" >&2
+  exit 2
+}
+
+if [ "$#" -lt 3 ]; then
+  usage
+fi
+
+ID=$1
+STATE=$2
+TASK=$3
+shift 3
+
+NAME=""
+ROLE=""
+NAME_SET=0
+ROLE_SET=0
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --name)
+      if [ "$#" -lt 2 ]; then
+        usage
+      fi
+      NAME=$2
+      NAME_SET=1
+      shift 2
+      ;;
+    --role)
+      if [ "$#" -lt 2 ]; then
+        usage
+      fi
+      ROLE=$2
+      ROLE_SET=1
+      shift 2
+      ;;
+    *)
+      usage
+      ;;
+  esac
+done
+
+case "$STATE" in
+  working|idle|away) ;;
+  *)
+    echo "Invalid state: $STATE (expected working, idle, or away)" >&2
+    exit 1
+    ;;
+esac
+
+if [ -z "$ID" ] || [ "${ID#*/}" != "$ID" ]; then
+  echo "Invalid id: $ID" >&2
+  exit 1
+fi
+
+# status.json lives at the repo root, one directory above this script.
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+STATUS="$ROOT/status.json"
+LOCK="$ROOT/.office-status.lock"
+
+if [ ! -f "$STATUS" ]; then
+  printf '[]\n' > "$STATUS"
+fi
+
+UPDATED=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+AVATAR="assets/avatars/${ID}.png"
+
+apply_update() {
+  tmp=$(mktemp "$ROOT/.status.json.XXXXXX")
+  trap 'rm -f "$tmp"' EXIT INT TERM
+  jq \
+    --arg id "$ID" \
+    --arg state "$STATE" \
+    --arg task "$TASK" \
+    --arg name "$NAME" \
+    --arg role "$ROLE" \
+    --argjson nameSet "$NAME_SET" \
+    --argjson roleSet "$ROLE_SET" \
+    --arg avatar "$AVATAR" \
+    --arg updatedAt "$UPDATED" \
+    '
+    (map(.id) | index($id)) as $i
+    | if $i == null then
+        . + [{
+          id: $id,
+          name: (if $nameSet == 1 then $name else $id end),
+          role: (if $roleSet == 1 then $role else "" end),
+          avatar: $avatar,
+          state: $state,
+          task: $task,
+          updatedAt: $updatedAt
+        }]
+      else
+        .[$i].state = $state
+        | .[$i].task = $task
+        | .[$i].updatedAt = $updatedAt
+        | .[$i].avatar = (if .[$i].avatar == null or .[$i].avatar == "" then $avatar else .[$i].avatar end)
+        | if $nameSet == 1 then .[$i].name = $name else . end
+        | if $roleSet == 1 then .[$i].role = $role else . end
+      end
+    ' "$STATUS" > "$tmp"
+  mv "$tmp" "$STATUS"
+  trap - EXIT INT TERM
+}
+
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$LOCK"
+  flock 9
+fi
+
+apply_update
