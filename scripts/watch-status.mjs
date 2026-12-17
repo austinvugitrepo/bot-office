@@ -20,8 +20,8 @@ const LOG = "/tmp/bot-office-watcher.log";
 
 const POLL_MS = 5000;
 const PUSH_MIN_GAP_MS = 18000;
-const WORKING_MS = 3 * 60 * 1000;
-const IDLE_MS = 20 * 60 * 1000;
+const WORKING_MS = 5 * 60 * 1000;
+const BUILD_HOLD_MS = 90 * 1000;
 const MANUAL_HOLD_MS = 5 * 60 * 1000;
 
 const BOTS = [
@@ -88,6 +88,22 @@ function newestFileMtime(dir) {
   return newest;
 }
 
+function newestPathMtime(paths) {
+  let newest = 0;
+  for (const p of paths) {
+    try {
+      const st = fs.statSync(p);
+      if (st.isDirectory()) {
+        const m = newestFileMtime(p);
+        if (m > newest) newest = m;
+      } else if (st.mtimeMs > newest) {
+        newest = st.mtimeMs;
+      }
+    } catch { /* ignore */ }
+  }
+  return newest;
+}
+
 let searchDb = null;
 function lastMessageTimes() {
   const out = {};
@@ -107,7 +123,7 @@ function detectProcesses() {
   const ps = sh("ps", ["-eo", "pid=,args="]);
   const lines = ps.split("\n").filter((l) => l.trim() && !l.includes("watch-status"));
   const grokLines = lines.filter((l) => /(^|\s|\/)grok\s+-p\b/.test(l) || /\.local\/bin\/grok\b.*\s-p\b/.test(l));
-  const gradle = lines.some((l) => /gradlew|GradleWrapperMain|build-apk\.sh|cap(acitor)?\s+sync|@capacitor\/cli/.test(l) && !/grep/.test(l));
+  const gradle = lines.some((l) => /gradlew|GradleWrapperMain|build-apk\.sh|build-web\.sh|esbuild|cap(acitor)?\s+sync|@capacitor\/cli/.test(l) && !/grep/.test(l));
   const shots = lines.some((l) => /playwright|screenshot/i.test(l) && !/grep/.test(l));
   return { grokRunning: grokLines.length > 0, grokArgs: grokLines.join("\n"), gradle, shots };
 }
@@ -130,6 +146,7 @@ function latestPrompt() {
 
 function describeGrokPass(proc, prompt) {
   const hay = ((proc.grokArgs || "") + "\n" + (prompt ? prompt.file + "\n" + (prompt.text || "") : "")).toLowerCase();
+  if (/camera|framing|animat|couch|stroll|hangout|lounge/.test(hay) && /office|bot/.test(hay)) return "Upgrading office camera and bot animations";
   if (/detailed|richer|rich,|decorat|office\.js|cutaway office/.test(hay) && /office/.test(hay)) return "Building richer 3D office environment";
   if (/avatar|pfp|eyes/.test(hay)) return "Polishing bot avatars and 3D models";
   if (/character|model|bots/.test(hay) && /3d|model/.test(hay)) return "Modeling Bot Office characters";
@@ -233,8 +250,16 @@ function runTick() {
   const prompt = latestPrompt();
   const commit = latestCommit();
 
-  // A grok pass counts as live if the grok CLI is running, or its newest prompt log was touched recently.
-  const grokLive = proc.grokRunning;
+  // Active workspace signals so coder / assistant-coder stay working promptly during edits, subagents, and builds.
+  const coderWorkM = Math.max(
+    newestPathMtime([path.join(ROOT, "js"), path.join(ROOT, "index.html"), path.join(ROOT, "style.css")]),
+    prompt ? Math.max(prompt.mtime || 0, prompt.logMtime || 0) : 0
+  );
+  const coderRepoActive = coderWorkM > 0 && (now - coderWorkM) < WORKING_MS;
+  const grokLive = proc.grokRunning || (prompt && prompt.logMtime > 0 && (now - prompt.logMtime) < BUILD_HOLD_MS);
+  const apkM = newestPathMtime([path.join(ROOT, "release", "bot-office.apk")]);
+  const shotsM = newestPathMtime([path.join(ROOT, "screenshots-out")]);
+  const assistantBuildRecent = (apkM > 0 && (now - apkM) < BUILD_HOLD_MS) || (shotsM > 0 && (now - shotsM) < BUILD_HOLD_MS);
 
   const byId = new Map(list.map((b) => [b && b.id, b]));
   const changes = [];
@@ -247,13 +272,18 @@ function runTick() {
     const msgM = msgTimes[bot.uuid] || 0;
     const last = Math.max(fileM, msgM);
     const age = last ? now - last : Infinity;
-    let state = age < WORKING_MS ? "working" : age < IDLE_MS ? "idle" : "away";
+    // Default inactive bots to idle (no away cliff) so unused bots stay lively in the office.
+    let state = age < WORKING_MS ? "working" : "idle";
 
     let forced = null;
-    if (bot.id === "coder" && grokLive) { state = "working"; forced = describeGrokPass(proc, prompt); }
+    if (bot.id === "coder") {
+      if (grokLive) { state = "working"; forced = describeGrokPass(proc, prompt); }
+      else if (coderRepoActive) { state = "working"; }
+    }
     if (bot.id === "assistant-coder") {
-      if (proc.gradle) { state = "working"; forced = "Rebuilding Bot Office v1.1 APK"; }
+      if (proc.gradle) { state = "working"; forced = "Rebuilding Bot Office APK"; }
       else if (proc.shots) { state = "working"; forced = "Capturing 10-bot screenshots"; }
+      else if (assistantBuildRecent) { state = "working"; }
     }
 
     let task;
