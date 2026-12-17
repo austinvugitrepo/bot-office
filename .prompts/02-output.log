@@ -1,0 +1,3 @@
+I'll start by reading the office modules and project layout so the visual, status, and Android changes stay inside the existing structure.
+
+The office renders, but characters are small, the camera frames the whole room, and status is a fixed file. I'll scale the bots, frame the occupied desks, and add the status URL plus the Android build.

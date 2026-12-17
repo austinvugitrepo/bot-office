@@ -1,0 +1,3 @@
+I'll start by reading the current office app and avatar assets so the bot models, camera framing, and status URL changes stay in the existing modules.
+
+The avatar files will drive the 3D shapes, so I'm sampling their pixels and checking how desks, chairs, and the camera are laid out.
