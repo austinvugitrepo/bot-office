@@ -15,6 +15,12 @@ import { DEMO_BOTS } from "./demo-data.js";
 const BUNDLED_URL = new URL("../status.json", import.meta.url);
 const TIMEOUT_MS = 4000;
 
+function nativeHttp() {
+  const c = typeof window !== "undefined" ? window.Capacitor : null;
+  if (c && typeof c.isNativePlatform === "function" && c.isNativePlatform() && c.Plugins && c.Plugins.CapacitorHttp) return c.Plugins.CapacitorHttp;
+  return null;
+}
+
 /**
  * @param {unknown} data
  * @returns {object[]}
@@ -44,7 +50,16 @@ async function fetchStatusAt(url) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
   try {
-    const res = await fetch(busted, { cache: "no-store", signal: ctrl.signal });
+    // Inside the Android app, use Capacitor's native HTTP so cross-origin requests
+    // skip WebView CORS and the free Pinggy tunnel's browser warning page.
+    const native = nativeHttp();
+    let res;
+    if (native && /^https?:$/.test(busted.protocol) && busted.origin !== window.location.origin) {
+      const r = await native.get({ url: busted.href, responseType: "text", connectTimeout: TIMEOUT_MS, readTimeout: TIMEOUT_MS });
+      res = { ok: r.status >= 200 && r.status < 300, status: r.status, json: async () => (typeof r.data === "string" ? JSON.parse(r.data) : r.data) };
+    } else {
+      res = await fetch(busted, { cache: "no-store", signal: ctrl.signal });
+    }
     if (!res.ok) {
       throw new Error(`status responded ${res.status}`);
     }

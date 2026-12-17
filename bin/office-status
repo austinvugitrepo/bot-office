@@ -1,7 +1,9 @@
 #!/bin/sh
-# Update one bot in status.json (or append it). POSIX sh + jq.
+# Update one bot in status.json (or append it), and optionally push to GitHub Gist.
+# POSIX sh + jq (+ curl when pushing).
 # Usage:
-#   office-status <id> <state> "<task>" [--name NAME] [--role ROLE]
+#   office-status <id> <state> "<task>" [--name NAME] [--role ROLE] [--no-push]
+#   office-status --push
 #   office-status --list
 # state is working, idle, or away.
 # status.json may be a JSON array or an object with a "bots" array.
@@ -10,10 +12,12 @@
 set -eu
 
 usage() {
-  echo "Usage: office-status <id> <state> \"<task>\" [--name NAME] [--role ROLE]" >&2
+  echo "Usage: office-status <id> <state> \"<task>\" [--name NAME] [--role ROLE] [--no-push]" >&2
+  echo "       office-status --push" >&2
   echo "       office-status --list" >&2
   echo "  state: working | idle | away" >&2
   echo "  --list prints id, state, and task (tab-separated)" >&2
+  echo "  --push syncs status.json to the configured GitHub Gist using \$GITHUB_TOKEN" >&2
   exit 2
 }
 
@@ -22,6 +26,30 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 STATUS="$ROOT/status.json"
 LOCK="$ROOT/.office-status.lock"
+GIST_ID_FILE="$ROOT/.gist-id"
+
+push_gist() {
+  gist_id="${BOT_OFFICE_GIST_ID:-}"
+  if [ -z "$gist_id" ] && [ -f "$GIST_ID_FILE" ]; then
+    gist_id=$(tr -d '[:space:]' < "$GIST_ID_FILE")
+  fi
+  if [ -z "$gist_id" ] || [ -z "${GITHUB_TOKEN:-}" ]; then
+    return 0
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "office-status: curl not found; skipping GitHub Gist push" >&2
+    return 0
+  fi
+  payload=$(jq -Rs '{files: {"status.json": {content: .}}}' "$STATUS")
+  if ! curl -fsS -o /dev/null -X PATCH \
+    -H "Authorization: Bearer $GITHUB_TOKEN" \
+    -H "Accept: application/vnd.github+json" \
+    -H "Content-Type: application/json" \
+    -d "$payload" \
+    "https://api.github.com/gists/$gist_id"; then
+    echo "office-status: warning: failed to push status.json to GitHub Gist $gist_id" >&2
+  fi
+}
 
 if [ "${1:-}" = "--list" ]; then
   if [ "$#" -ne 1 ]; then
@@ -43,6 +71,18 @@ if [ "${1:-}" = "--list" ]; then
   exit 0
 fi
 
+if [ "${1:-}" = "--push" ]; then
+  if [ "$#" -ne 1 ]; then
+    usage
+  fi
+  if [ ! -f "$STATUS" ]; then
+    echo "status.json not found" >&2
+    exit 1
+  fi
+  push_gist
+  exit 0
+fi
+
 if [ "$#" -lt 3 ]; then
   usage
 fi
@@ -56,6 +96,7 @@ NAME=""
 ROLE=""
 NAME_SET=0
 ROLE_SET=0
+NO_PUSH=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -74,6 +115,10 @@ while [ "$#" -gt 0 ]; do
       ROLE=$2
       ROLE_SET=1
       shift 2
+      ;;
+    --no-push)
+      NO_PUSH=1
+      shift 1
       ;;
     *)
       usage
@@ -156,6 +201,10 @@ if command -v flock >/dev/null 2>&1; then
 fi
 
 apply_update
+
+if [ "$NO_PUSH" -eq 0 ]; then
+  push_gist
+fi
 
 jq --arg id "$ID" '
   if type == "array" then .

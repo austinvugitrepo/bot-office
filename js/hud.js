@@ -166,16 +166,16 @@ export function createHud(handlers) {
       }
     }
     const saved = saveStatusUrl(raw);
-    urlInput.value = saved;
+    urlInput.value = loadStatusUrl();
     setNote(saved ? "Saved." : "Using bundled ./status.json.");
     onStatusUrlChange(saved);
   });
 
   root.querySelector("#status-reset").addEventListener("click", () => {
     resetStatusUrl();
-    urlInput.value = "";
-    setNote("Using bundled ./status.json.");
-    onStatusUrlChange("");
+    urlInput.value = loadStatusUrl();
+    setNote("Reset to the default live status URL.");
+    onStatusUrlChange(loadStatusUrl());
   });
 
   function render() {
