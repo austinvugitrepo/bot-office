@@ -439,10 +439,11 @@ function makeCoder() {
 
   const bodyMat = new THREE.MeshPhysicalMaterial({
     color: 0xff6f0f,
-    roughness: 0.42,
-    metalness: 0.02,
-    clearcoat: 0.25,
-    clearcoatRoughness: 0.35,
+    roughness: 0.08,
+    metalness: 0.05,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.05,
+    reflectivity: 1.0,
   });
   materials.push(bodyMat);
   group.add(new THREE.Mesh(geo, bodyMat));
@@ -500,10 +501,11 @@ function makeGenericOrb(bot) {
 
   const bodyMat = new THREE.MeshPhysicalMaterial({
     color,
-    roughness: 0.18,
-    metalness: 0,
-    clearcoat: 0.7,
-    clearcoatRoughness: 0.2,
+    roughness: 0.08,
+    metalness: 0.05,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.05,
+    reflectivity: 1.0,
   });
   materials.push(bodyMat);
   group.add(new THREE.Mesh(new THREE.SphereGeometry(0.34, 36, 28), bodyMat));
@@ -530,13 +532,14 @@ function makeGenericOrb(bot) {
   return { group, materials, baseRadius: 0.34, applyAvatarImage };
 }
 
-function glossyBody(color, roughness, clearcoat) {
+function glossyBody(color) {
   return new THREE.MeshPhysicalMaterial({
     color,
-    roughness,
-    metalness: 0,
-    clearcoat,
-    clearcoatRoughness: 0.16,
+    roughness: 0.08,
+    metalness: 0.05,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.05,
+    reflectivity: 1.0,
   });
 }
 
