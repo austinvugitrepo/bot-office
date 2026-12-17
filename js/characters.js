@@ -1,20 +1,19 @@
 import * as THREE from "three";
 
 /**
- * Floating avatar bots. No bodies, limbs, or faces — each bot is a minimal
- * 3D reading of its picture, hovering above its chair.
+ * Floating avatar bots. No bodies or limbs — each bot is a minimal 3D
+ * reading of its picture, hovering above its chair and looking at its monitor.
  *
  * Frame (Y-up, right-handed). The model group is centered at the origin
- * and its local +Z faces the viewer. The seat root keeps `slot.rotation`
- * (desk yaw, local -Z toward the monitor). A child yaw on top of that
- * turns local +Z toward `audience`:
+ * and its local +Z is the front face (the eyes). The seat root keeps
+ * `slot.rotation` (desk yaw; local -Z points straight at that desk's
+ * monitor). The hover child yaws by π so model local +Z lies along slot
+ * local -Z:
  *
- *   total = atan2(dx, dz)          // +Z at yaw θ is (sin θ, 0, cos θ)
- *   childYaw = total - slot.rotation
+ *   R_y(π) * (0, 0, 1) = (0, 0, -1)
  *
- * Euler order YXZ applies that yaw first, then a negative X pitch so the
- * +Z face tilts up toward the home camera (it sits above the floor).
- * Positive X would pitch the face down and hide the shine marks.
+ * Gaze stays level (rotation.x = 0). `audience` remains on
+ * `createCharacter` for callers, and is not used to aim the bot.
  *
  * Avatar images that 404 fall back to a hue taken from the bot id and are
  * retried every 15s until the file appears.
@@ -23,13 +22,21 @@ import * as THREE from "three";
 const HOVER_Y = 1.18;
 const HOVER_Z = -0.04;
 const SHADOW_Y = 0.535;
-const FACE_PITCH = -0.18;
 const NAME_Y = 1.72;
 const BUBBLE_Y = 2.28;
 const AVATAR_RETRY_MS = 15000;
 
-const GROK_TILT = 32 * Math.PI / 180;
-const CODER_TILT = 28 * Math.PI / 180;
+// Upright pill eyes, mirrored across x = 0 on the front (+Z) face.
+const EYE_DIR_X = 0.28;
+const EYE_DIR_Y = 0.16;
+const EYE_DIR_Z = 0.94;
+const EYE_PILL = {
+  capsuleRadius: 0.044,
+  capsuleLength: 0.095,
+  widthScale: 0.92,
+  depthScale: 0.28,
+  tilt: 0,
+};
 
 const PUMPKIN_R = 0.35;
 const PUMPKIN_LOBES = 8;
@@ -327,12 +334,23 @@ function pumpkinSurface(dir) {
 }
 
 /**
- * Flattened capsule lying in the tangent plane. Local +Y is the long
- * axis, local +Z is the outward normal. `tilt` rotates the long axis
- * around that normal; positive is CCW when the normal points at the viewer,
- * which leans the top toward -X (screen left).
+ * Upright rounded pill eye in the tangent plane. Local +Y is the long
+ * axis (vertical when `tilt` is 0), local +Z is the outward normal.
+ * `tilt` rotates the long axis around that normal. `color` defaults to
+ * white; Coder passes near-black. The material is pushed onto `materials`
+ * so the away-ghost opacity dims the eyes with the body.
  */
-function addShinePill(group, materials, { point, normal, capsuleRadius, capsuleLength, widthScale, depthScale, tilt, gap }) {
+function addEyePill(group, materials, {
+  point,
+  normal,
+  capsuleRadius,
+  capsuleLength,
+  widthScale,
+  depthScale,
+  tilt = 0,
+  gap = 0,
+  color = 0xffffff,
+}) {
   const geo = new THREE.CapsuleGeometry(capsuleRadius, capsuleLength, 8, 14);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
@@ -343,7 +361,7 @@ function addShinePill(group, materials, { point, normal, capsuleRadius, capsuleL
   geo.computeVertexNormals();
   geo.computeBoundingSphere();
 
-  const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+  const mat = new THREE.MeshBasicMaterial({ color, toneMapped: false });
   materials.push(mat);
   const mesh = new THREE.Mesh(geo, mat);
   mesh.renderOrder = 2;
@@ -364,16 +382,11 @@ function addShinePill(group, materials, { point, normal, capsuleRadius, capsuleL
   return mesh;
 }
 
-function sphereShine(group, materials, dir, size, tilt) {
-  const normal = dir.clone().normalize();
-  const point = normal.clone().multiplyScalar(0.35);
-  addShinePill(group, materials, {
-    point,
-    normal,
-    tilt,
-    gap: 0.008,
-    ...size,
-  });
+function frontEyeDirs() {
+  return [
+    new THREE.Vector3(-EYE_DIR_X, EYE_DIR_Y, EYE_DIR_Z),
+    new THREE.Vector3(EYE_DIR_X, EYE_DIR_Y, EYE_DIR_Z),
+  ];
 }
 
 function makeGrok() {
@@ -393,19 +406,18 @@ function makeGrok() {
   const body = new THREE.Mesh(new THREE.SphereGeometry(0.35, 36, 28), bodyMat);
   group.add(body);
 
-  // Upper-right of the +Z face. The second mark sits further up-right.
-  sphereShine(group, materials, new THREE.Vector3(0.26, 0.34, 0.90), {
-    capsuleRadius: 0.048,
-    capsuleLength: 0.105,
-    widthScale: 0.92,
-    depthScale: 0.28,
-  }, GROK_TILT);
-  sphereShine(group, materials, new THREE.Vector3(0.50, 0.58, 0.64), {
-    capsuleRadius: 0.032,
-    capsuleLength: 0.072,
-    widthScale: 0.70,
-    depthScale: 0.28,
-  }, GROK_TILT);
+  // Symmetrical white pills on the front face, centered on x = 0.
+  for (const dir of frontEyeDirs()) {
+    const normal = dir.clone().normalize();
+    const point = normal.clone().multiplyScalar(0.35);
+    addEyePill(group, materials, {
+      point,
+      normal,
+      gap: 0.008,
+      color: 0xffffff,
+      ...EYE_PILL,
+    });
+  }
 
   return { group, materials, baseRadius: 0.35 };
 }
@@ -465,21 +477,15 @@ function makeCoder() {
   cap.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), end);
   group.add(cap);
 
-  const shine = [
-    { dir: new THREE.Vector3(0.20, 0.30, 0.93), capsuleRadius: 0.05, capsuleLength: 0.092, widthScale: 0.9, depthScale: 0.3 },
-    { dir: new THREE.Vector3(0.46, 0.52, 0.70), capsuleRadius: 0.033, capsuleLength: 0.066, widthScale: 0.68, depthScale: 0.3 },
-  ];
-  for (const spec of shine) {
-    const surface = pumpkinSurface(spec.dir);
-    addShinePill(group, materials, {
+  // Matching black pills, upright, just clear of the ribbed shell.
+  for (const dir of frontEyeDirs()) {
+    const surface = pumpkinSurface(dir);
+    addEyePill(group, materials, {
       point: surface.point,
       normal: surface.normal,
-      tilt: CODER_TILT,
-      gap: 0.016,
-      capsuleRadius: spec.capsuleRadius,
-      capsuleLength: spec.capsuleLength,
-      widthScale: spec.widthScale,
-      depthScale: spec.depthScale,
+      gap: 0.012,
+      color: 0x0a0a0a,
+      ...EYE_PILL,
     });
   }
 
@@ -539,20 +545,6 @@ async function loadImage(url) {
   return createImageBitmap(blob);
 }
 
-/**
- * Child yaw that points the model's local +Z at `audience`, on top of the
- * seat yaw the root already carries. See the file header for the basis.
- */
-function yawTowardAudience(seatYaw, seat, audience) {
-  const dx = audience.x - seat.x;
-  const dz = audience.z - seat.z;
-  const total = Math.atan2(dx, dz);
-  let delta = total - seatYaw;
-  while (delta > Math.PI) delta -= Math.PI * 2;
-  while (delta < -Math.PI) delta += Math.PI * 2;
-  return delta;
-}
-
 function setScreen(screenMat, mode, time, phase) {
   if (!screenMat) return;
   if (mode === "working") {
@@ -595,7 +587,7 @@ function disposeTree(root) {
 /**
  * @param {object} bot status.json entry
  * @param {{ position: THREE.Vector3, rotation: number, monitorScreenMesh: THREE.Mesh }} slot
- * @param {THREE.Vector3} audience home camera position; local +Z turns toward it
+ * @param {THREE.Vector3} audience kept for API compatibility; the bot faces its monitor
  */
 export function createCharacter(bot, slot, audience) {
   const root = new THREE.Group();
@@ -607,8 +599,11 @@ export function createCharacter(bot, slot, audience) {
   const hover = new THREE.Group();
   hover.position.set(0, HOVER_Y, HOVER_Z);
   hover.rotation.order = "YXZ";
-  hover.rotation.y = yawTowardAudience(slot.rotation, slot.position, audience);
-  hover.rotation.x = FACE_PITCH;
+  // Model +Z along slot -Z: straight at this desk's monitor, level gaze.
+  // `audience` is unused on purpose so existing callers keep the same signature.
+  void audience;
+  hover.rotation.y = Math.PI;
+  hover.rotation.x = 0;
   hover.add(model.group);
   root.add(hover);
 
@@ -625,11 +620,11 @@ export function createCharacter(bot, slot, audience) {
   shadow.position.set(0, SHADOW_Y, HOVER_Z);
   root.add(shadow);
 
-  // Tags ride the hover (so they bob with the bot) but cancel its face
-  // pitch, leaving them upright. Local Y is seat height minus HOVER_Y:
+  // Tags ride the hover so they bob with the bot. Gaze is level, so the
+  // label group stays upright. Local Y is seat height minus HOVER_Y:
   // the name sits at 1.72 and the bubble at 2.28 plus a per-bot stagger.
   const labels = new THREE.Group();
-  labels.rotation.x = -FACE_PITCH;
+  labels.rotation.x = 0;
   hover.add(labels);
 
   const nameSprite = sprite(makeNameCanvas(bot.name), 1.62);
