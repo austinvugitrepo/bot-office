@@ -530,7 +530,340 @@ function makeGenericOrb(bot) {
   return { group, materials, baseRadius: 0.34, applyAvatarImage };
 }
 
-const MODELS = { grok: makeGrok, coder: makeCoder };
+function glossyBody(color, roughness, clearcoat) {
+  return new THREE.MeshPhysicalMaterial({
+    color,
+    roughness,
+    metalness: 0,
+    clearcoat,
+    clearcoatRoughness: 0.16,
+  });
+}
+
+// Center the extruded solid, then scale it onto the requested box.
+// `uniformXY` keeps the silhouette from stretching when only one axis
+// should hit the target (a hex's diameter, a heart's width).
+function fitGeometry(geo, width, height, depth, uniformXY) {
+  geo.computeBoundingBox();
+  const size = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  geo.boundingBox.getSize(size);
+  geo.boundingBox.getCenter(center);
+  geo.translate(-center.x, -center.y, -center.z);
+  let sx = width / size.x;
+  let sy = height / size.y;
+  if (uniformXY) {
+    const s = Math.min(sx, sy);
+    sx = s;
+    sy = s;
+  }
+  geo.scale(sx, sy, depth / size.z);
+  geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+function extrudeShape(shape, depth, bevel, curveSegments) {
+  return new THREE.ExtrudeGeometry(shape, {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: bevel,
+    bevelSize: bevel * 0.95,
+    bevelSegments: 4,
+    bevelOffset: 0,
+    curveSegments,
+    steps: 1,
+  });
+}
+
+function shapeFromPoints(pts) {
+  const shape = new THREE.Shape();
+  shape.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) shape.lineTo(pts[i].x, pts[i].y);
+  shape.closePath();
+  return shape;
+}
+
+// Quadratic fillets. `cut` is the distance along each edge taken by the corner.
+function roundedPolygon(points, cut) {
+  const shape = new THREE.Shape();
+  const n = points.length;
+  const corners = [];
+  for (let i = 0; i < n; i++) {
+    const prev = points[(i + n - 1) % n];
+    const curr = points[i];
+    const next = points[(i + 1) % n];
+    const dPrev = curr.distanceTo(prev);
+    const dNext = curr.distanceTo(next);
+    const c1 = Math.min(cut, dPrev * 0.42);
+    const c2 = Math.min(cut, dNext * 0.42);
+    corners.push({
+      p1: curr.clone().lerp(prev, c1 / dPrev),
+      p2: curr.clone().lerp(next, c2 / dNext),
+      curr,
+    });
+  }
+  shape.moveTo(corners[0].p1.x, corners[0].p1.y);
+  for (let i = 0; i < n; i++) {
+    const c = corners[i];
+    const nxt = corners[(i + 1) % n];
+    shape.quadraticCurveTo(c.curr.x, c.curr.y, c.p2.x, c.p2.y);
+    shape.lineTo(nxt.p1.x, nxt.p1.y);
+  }
+  shape.closePath();
+  return shape;
+}
+
+function heartShape() {
+  const shape = new THREE.Shape();
+  const yScale = 1.18;
+  shape.moveTo(0, -0.46 * yScale);
+  shape.bezierCurveTo(-0.25, -0.46 * yScale, -0.55, -0.04 * yScale, -0.4, 0.16 * yScale);
+  shape.bezierCurveTo(-0.32, 0.34 * yScale, -0.14, 0.16 * yScale, 0, 0.04 * yScale);
+  shape.bezierCurveTo(0.14, 0.16 * yScale, 0.32, 0.34 * yScale, 0.4, 0.16 * yScale);
+  shape.bezierCurveTo(0.55, -0.04 * yScale, 0.25, -0.46 * yScale, 0, -0.46 * yScale);
+  return shape;
+}
+
+function stadiumPoints(width, height, segments) {
+  const radius = height / 2;
+  const straight = Math.max(0, width / 2 - radius);
+  const pts = [];
+  const half = Math.max(8, Math.ceil(segments / 2));
+  for (let i = 0; i <= half; i++) {
+    const a = -Math.PI / 2 + (i / half) * Math.PI;
+    pts.push(new THREE.Vector2(straight + Math.cos(a) * radius, Math.sin(a) * radius));
+  }
+  for (let i = 1; i <= half; i++) {
+    const a = Math.PI / 2 + (i / half) * Math.PI;
+    pts.push(new THREE.Vector2(-straight + Math.cos(a) * radius, Math.sin(a) * radius));
+  }
+  return pts;
+}
+
+function superellipsePoints(radius, exponent, segments) {
+  const pts = [];
+  const power = 2 / exponent;
+  for (let i = 0; i < segments; i++) {
+    const t = (i / segments) * Math.PI * 2;
+    const c = Math.cos(t);
+    const s = Math.sin(t);
+    pts.push(new THREE.Vector2(
+      Math.sign(c) * Math.pow(Math.abs(c), power) * radius,
+      Math.sign(s) * Math.pow(Math.abs(s), power) * radius,
+    ));
+  }
+  return pts;
+}
+
+function pointyHexPoints(radius) {
+  const pts = [];
+  for (let i = 0; i < 6; i++) {
+    const a = -Math.PI / 2 + (i * Math.PI) / 3;
+    pts.push(new THREE.Vector2(Math.cos(a) * radius, Math.sin(a) * radius));
+  }
+  return pts;
+}
+
+function softTrianglePoints(width, height) {
+  return [
+    new THREE.Vector2(0, height * 0.64),
+    new THREE.Vector2(-width / 2, -height * 0.36),
+    new THREE.Vector2(width / 2, -height * 0.36),
+  ];
+}
+
+// Round bottom (hemisphere) and a gentle taper to a soft tip.
+// Both poles meet the axis with a horizontal profile tangent, so the
+// lathe does not pinch into a cone.
+function teardropGeometry() {
+  const yBottom = -0.38;
+  const yTop = 0.38;
+  const radius = 0.31;
+  const yBelly = yBottom + radius;
+  const pts = [];
+  const steps = 64;
+  for (let i = 0; i <= steps; i++) {
+    const y = yBottom + (i / steps) * (yTop - yBottom);
+    let r;
+    if (y <= yBelly) {
+      const dy = y - yBelly;
+      r = Math.sqrt(Math.max(0, radius * radius - dy * dy));
+    } else {
+      const u = (y - yBelly) / (yTop - yBelly);
+      r = radius * Math.pow(Math.max(0, 1 - u * u), 0.72);
+    }
+    pts.push(new THREE.Vector2(r, y));
+  }
+  return new THREE.LatheGeometry(pts, 56);
+}
+
+/**
+ * Two upright white pills on the +Z surface. Rays start in front of the
+ * body; the group is still at the origin, so the hit point is local.
+ * `tilt` stays 0 via EYE_PILL, and the pair is mirrored across x = 0.
+ */
+function addFrontEyes(group, materials, xs, y) {
+  group.updateMatrixWorld(true);
+  const placed = [];
+  for (const x of xs) {
+    const raycaster = new THREE.Raycaster(
+      new THREE.Vector3(x, y, 3),
+      new THREE.Vector3(0, 0, -1),
+      0,
+      8,
+    );
+    const found = raycaster.intersectObject(group, true);
+    if (!found.length) {
+      placed.push({
+        point: new THREE.Vector3(x, y, 0.2),
+        normal: new THREE.Vector3(0, 0, 1),
+      });
+      continue;
+    }
+    const hit = found[0];
+    const normal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize();
+    if (normal.z < 0) normal.negate();
+    const point = group.worldToLocal(hit.point.clone());
+    placed.push({ point, normal });
+  }
+  for (const hit of placed) {
+    addEyePill(group, materials, {
+      point: hit.point,
+      normal: hit.normal,
+      gap: 0.008,
+      color: 0xffffff,
+      ...EYE_PILL,
+    });
+  }
+}
+
+function makeJobHunter() {
+  const group = new THREE.Group();
+  group.name = "avatar-job-hunter";
+  const materials = [];
+  const bodyMat = glossyBody(0xf5c418, 0.25, 0.5);
+  materials.push(bodyMat);
+  const geo = extrudeShape(heartShape(), 0.28, 0.07, 16);
+  fitGeometry(geo, 0.68, 0.68, 0.48, true);
+  group.add(new THREE.Mesh(geo, bodyMat));
+  addFrontEyes(group, materials, [-0.115, 0.115], 0.05);
+  return { group, materials, baseRadius: 0.34 };
+}
+
+function makeDealsFinder() {
+  const group = new THREE.Group();
+  group.name = "avatar-deals-finder";
+  const materials = [];
+  const bodyMat = glossyBody(0x14b8d4, 0.2, 0.6);
+  materials.push(bodyMat);
+  const geo = extrudeShape(shapeFromPoints(stadiumPoints(0.58, 0.36, 36)), 0.26, 0.055, 2);
+  fitGeometry(geo, 0.72, 0.5, 0.44, false);
+  group.add(new THREE.Mesh(geo, bodyMat));
+  addFrontEyes(group, materials, [-0.12, 0.12], 0.02);
+  return { group, materials, baseRadius: 0.34 };
+}
+
+function makeGoogleGuy() {
+  const group = new THREE.Group();
+  group.name = "avatar-google-guy";
+  const materials = [];
+  const bodyMat = glossyBody(0xf5c418, 0.25, 0.55);
+  materials.push(bodyMat);
+  const geo = extrudeShape(roundedPolygon(pointyHexPoints(0.34), 0.07), 0.28, 0.05, 8);
+  fitGeometry(geo, 0.68, 0.68, 0.46, true);
+  group.add(new THREE.Mesh(geo, bodyMat));
+  addFrontEyes(group, materials, [-0.1, 0.1], 0.02);
+  return { group, materials, baseRadius: 0.34 };
+}
+
+function makeTutor() {
+  const group = new THREE.Group();
+  group.name = "avatar-tutor";
+  const materials = [];
+  const bodyMat = glossyBody(0x2b7cff, 0.22, 0.55);
+  materials.push(bodyMat);
+  const geo = extrudeShape(roundedPolygon(softTrianglePoints(0.6, 0.58), 0.11), 0.26, 0.06, 8);
+  fitGeometry(geo, 0.68, 0.64, 0.46, false);
+  group.add(new THREE.Mesh(geo, bodyMat));
+  addFrontEyes(group, materials, [-0.1, 0.1], 0);
+  return { group, materials, baseRadius: 0.34 };
+}
+
+function makeWriter() {
+  const group = new THREE.Group();
+  group.name = "avatar-writer";
+  const materials = [];
+  const bodyMat = glossyBody(0x8b5a2b, 0.35, 0.35);
+  materials.push(bodyMat);
+  // Four leaves in a diamond plus a small center so the clover reads
+  // from the side as well as the front. Scaled to a 0.68 silhouette.
+  const fit = 0.34 / (0.21 + 0.135);
+  const radius = 0.21 * fit;
+  const offset = 0.135 * fit;
+  const leaf = new THREE.SphereGeometry(radius, 32, 24);
+  for (const [x, y] of [[0, offset], [0, -offset], [-offset, 0], [offset, 0]]) {
+    const mesh = new THREE.Mesh(leaf, bodyMat);
+    mesh.position.set(x, y, 0);
+    group.add(mesh);
+  }
+  group.add(new THREE.Mesh(new THREE.SphereGeometry(0.128 * fit, 24, 18), bodyMat));
+  addFrontEyes(group, materials, [-0.105, 0.105], 0.02);
+  return { group, materials, baseRadius: 0.34 };
+}
+
+function makeDoomscroller() {
+  const group = new THREE.Group();
+  group.name = "avatar-doomscroller";
+  const materials = [];
+  const bodyMat = glossyBody(0x22b55b, 0.22, 0.6);
+  materials.push(bodyMat);
+  const geo = teardropGeometry();
+  fitGeometry(geo, 0.62, 0.76, 0.62, false);
+  group.add(new THREE.Mesh(geo, bodyMat));
+  addFrontEyes(group, materials, [-0.1, 0.1], -0.07);
+  return { group, materials, baseRadius: 0.34 };
+}
+
+function makeSystemAdmin() {
+  const group = new THREE.Group();
+  group.name = "avatar-system-admin";
+  const materials = [];
+  const bodyMat = glossyBody(0xd9269d, 0.22, 0.6);
+  materials.push(bodyMat);
+  const geo = extrudeShape(shapeFromPoints(superellipsePoints(0.3, 4.4, 64)), 0.3, 0.055, 2);
+  fitGeometry(geo, 0.64, 0.64, 0.52, true);
+  group.add(new THREE.Mesh(geo, bodyMat));
+  addFrontEyes(group, materials, [-0.11, 0.11], 0.02);
+  return { group, materials, baseRadius: 0.34 };
+}
+
+function makeAssistantCoder() {
+  const group = new THREE.Group();
+  group.name = "avatar-assistant-coder";
+  const materials = [];
+  const bodyMat = glossyBody(0xa97efe, 0.22, 0.6);
+  materials.push(bodyMat);
+  const geo = extrudeShape(shapeFromPoints(superellipsePoints(0.3, 4.4, 64)), 0.3, 0.055, 2);
+  fitGeometry(geo, 0.64, 0.64, 0.52, true);
+  group.add(new THREE.Mesh(geo, bodyMat));
+  addFrontEyes(group, materials, [-0.11, 0.11], 0.02);
+  return { group, materials, baseRadius: 0.34 };
+}
+
+const MODELS = {
+  grok: makeGrok,
+  coder: makeCoder,
+  "job-hunter": makeJobHunter,
+  "deals-finder": makeDealsFinder,
+  "google-guy": makeGoogleGuy,
+  tutor: makeTutor,
+  writer: makeWriter,
+  doomscroller: makeDoomscroller,
+  "system-admin": makeSystemAdmin,
+  "assistant-coder": makeAssistantCoder,
+};
 
 function buildModel(bot) {
   const make = MODELS[bot.id] || makeGenericOrb;

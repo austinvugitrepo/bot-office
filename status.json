@@ -5,16 +5,88 @@
     "role": "Personal Assistant",
     "avatar": "assets/avatars/grok.png",
     "state": "working",
-    "task": "Wrapping up the Bot Office APK",
-    "updatedAt": "2026-12-17T16:29:52Z"
+    "task": "Coordinating the Bot Office build",
+    "updatedAt": "2026-12-17T17:02:00Z"
   },
   {
     "id": "coder",
     "name": "Coder",
     "role": "Head Coder",
     "avatar": "assets/avatars/coder.png",
+    "state": "working",
+    "task": "Leading the Bot Office 3D build",
+    "updatedAt": "2026-12-17T17:01:00Z"
+  },
+  {
+    "id": "job-hunter",
+    "name": "Job Hunter",
+    "role": "Job Search",
+    "avatar": "assets/avatars/job-hunter.png",
     "state": "idle",
-    "task": "Waiting to polish the office layout",
-    "updatedAt": "2026-12-17T15:33:35Z"
+    "task": "Ready to scan openings",
+    "updatedAt": "2026-12-17T16:48:00Z"
+  },
+  {
+    "id": "deals-finder",
+    "name": "Deals Finder",
+    "role": "Deals & Shopping",
+    "avatar": "assets/avatars/deals-finder.png",
+    "state": "idle",
+    "task": "Watching for price drops",
+    "updatedAt": "2026-12-17T16:40:00Z"
+  },
+  {
+    "id": "google-guy",
+    "name": "Google Guy",
+    "role": "Google Workspace",
+    "avatar": "assets/avatars/google-guy.png",
+    "state": "idle",
+    "task": "Standing by for Drive and Gmail",
+    "updatedAt": "2026-12-17T16:55:00Z"
+  },
+  {
+    "id": "tutor",
+    "name": "Tutor",
+    "role": "Study Helper",
+    "avatar": "assets/avatars/tutor.png",
+    "state": "idle",
+    "task": "Ready for C++ and bio review",
+    "updatedAt": "2026-12-17T16:22:00Z"
+  },
+  {
+    "id": "writer",
+    "name": "Writer",
+    "role": "Writing Assistant",
+    "avatar": "assets/avatars/writer.png",
+    "state": "idle",
+    "task": "Ready to draft and edit",
+    "updatedAt": "2026-12-17T16:31:00Z"
+  },
+  {
+    "id": "doomscroller",
+    "name": "Doomscroller",
+    "role": "News & Search",
+    "avatar": "assets/avatars/doomscroller.png",
+    "state": "working",
+    "task": "Scanning OpenBSD and gaming news",
+    "updatedAt": "2026-12-17T17:00:00Z"
+  },
+  {
+    "id": "system-admin",
+    "name": "System admin",
+    "role": "Sysadmin",
+    "avatar": "assets/avatars/system-admin.png",
+    "state": "idle",
+    "task": "Monitoring systems",
+    "updatedAt": "2026-12-17T16:58:00Z"
+  },
+  {
+    "id": "assistant-coder",
+    "name": "Assistant Coder",
+    "role": "Assistant Coder",
+    "avatar": "assets/avatars/assistant-coder.png",
+    "state": "working",
+    "task": "Wiring live GitHub feed and APK build",
+    "updatedAt": "2026-12-17T17:19:00Z"
   }
 ]
