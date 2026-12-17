@@ -1,4 +1,6 @@
-/* Bot Office overlay. The 3D view fills the viewport; the HUD floats on top. */
+/* Bot Office overlay. The 3D view fills the viewport; the HUD floats on top.
+   The 720px sheet breakpoint is also read by js/main.js when it frames
+   the camera above the sheet. */
 
 :root {
   color-scheme: dark;
@@ -13,6 +15,9 @@
 }
 
 * { box-sizing: border-box; }
+
+/* Author `display` rules would otherwise override the hidden attribute. */
+[hidden] { display: none !important; }
 
 html,
 body {
@@ -50,25 +55,43 @@ body {
   font-size: var(--hud-font);
   line-height: 1.35;
   touch-action: auto;
+  overflow: hidden;
+}
+
+.hud-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: inherit;
 }
 
 #hud header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 12px 12px 10px;
+  padding: 12px 12px 8px;
   flex: none;
 }
 
 #hud h1 {
   margin: 0;
   font-size: 17px;
-  font-weight: 680;
+  font-weight: 700;
   letter-spacing: 0.01em;
 }
 
-#hud-toggle {
+.header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#hud-toggle,
+#hud-recenter,
+#hud-gear,
+.settings button {
   font: inherit;
   font-size: 14px;
   min-height: 36px;
@@ -80,7 +103,23 @@ body {
   cursor: pointer;
 }
 
+#hud-gear {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  padding: 6px;
+}
+
+#hud-gear[aria-expanded="true"] {
+  background: rgba(255, 255, 255, 0.16);
+}
+
 #hud-toggle:focus-visible,
+#hud-recenter:focus-visible,
+#hud-gear:focus-visible,
+#hud-handle:focus-visible,
+.settings button:focus-visible,
+.settings input:focus-visible,
 .bot:focus-visible {
   outline: 2px solid #f0d7a4;
   outline-offset: 2px;
@@ -90,10 +129,97 @@ body {
   display: none;
 }
 
-.hud-body {
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.hud-scroll {
   overflow: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
+  min-height: 0;
+  max-height: calc(100vh - 96px);
+}
+
+.hud-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 12px 8px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+#hud-source {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#hud-fetched {
+  flex: none;
+}
+
+.offline {
+  margin: 0 12px 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(226, 162, 58, 0.18);
+  color: #f6e2b6;
+  font-size: 14px;
+}
+
+.settings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 12px 10px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.18);
+}
+
+.settings label {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.settings .hint,
+.settings-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.settings input {
+  font: inherit;
+  font-size: 16px;
+  color: var(--ink);
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  width: 100%;
+  min-height: 44px;
+}
+
+.settings-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.settings-actions button {
+  min-height: 44px;
 }
 
 #hud.collapsed .hud-body {
@@ -147,7 +273,7 @@ body {
 }
 
 .name {
-  font-weight: 680;
+  font-weight: 700;
   font-size: 15px;
 }
 
@@ -185,9 +311,11 @@ body {
   padding: 12px;
   color: var(--muted);
   border-top: 1px solid var(--line);
+  font-size: 14px;
 }
 
-/* Narrow screens: the panel becomes a collapsible bottom sheet. */
+/* Narrow screens: the panel becomes a bottom sheet. Collapsed, only the
+   handle stays, so the scene can be dragged. */
 @media (max-width: 720px) {
   :root { --hud-font: 15px; }
 
@@ -197,35 +325,77 @@ body {
     left: 0;
     right: 0;
     width: auto;
-    max-height: min(58vh, 520px);
+    max-height: min(46vh, 520px);
     border-radius: 18px 18px 0 0;
     border-bottom: 0;
     padding-bottom: env(safe-area-inset-bottom);
   }
 
-  #hud.collapsed {
-    max-height: none;
+  .sheet-handle {
+    display: grid;
+    place-items: center;
+    position: relative;
+    flex: none;
+    width: 100%;
+    height: 28px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
   }
 
-  .sheet-handle {
-    display: block;
+  .handle-bar {
     width: 40px;
     height: 4px;
-    margin: 8px auto 0;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.35);
+    background: rgba(255, 255, 255, 0.4);
   }
 
-  #hud-toggle {
+  #hud.collapsed {
+    left: 50%;
+    right: auto;
+    width: auto;
+    max-height: none;
+    transform: translateX(-50%);
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+    backdrop-filter: none;
+    padding-bottom: calc(8px + env(safe-area-inset-bottom));
+    pointer-events: none;
+    overflow: visible;
+  }
+
+  #hud.collapsed .hud-panel {
+    display: none;
+  }
+
+  #hud.collapsed .sheet-handle {
+    pointer-events: auto;
+    width: 96px;
+    height: 44px;
+    margin-bottom: 4px;
+    border-radius: 999px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    box-shadow: 0 8px 20px rgba(40, 24, 10, 0.28);
+    backdrop-filter: blur(12px);
+  }
+
+  #hud-toggle,
+  #hud-recenter,
+  #hud-gear {
     min-height: 44px;
-    min-width: 64px;
+    min-width: 44px;
   }
 
   .bot {
     min-height: 44px;
   }
 
-  .hud-body {
-    max-height: calc(58vh - 64px);
+  .hud-scroll {
+    max-height: calc(46vh - 76px);
   }
 }

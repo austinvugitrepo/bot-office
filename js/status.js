@@ -1,32 +1,95 @@
 /**
- * status.json access.
+ * Status loading.
  *
- * The file is a flat array of bots:
- *   { id, name, role, avatar, state, task, updatedAt }
- * state is "working" | "idle" | "away".
+ * Each poll tries, in order:
+ *   1. the URL saved in localStorage (botOffice.statusUrl), if one is set
+ *   2. the bundled ./status.json next to this page
+ *   3. the embedded demo roster in demo-data.js
  *
- * main.js owns the timer; this module fetches (cache-busted) and diffs.
+ * Payloads may be a plain array or {"bots":[...]}. Requests are cache-busted,
+ * sent with cache: "no-store", and aborted after 4 seconds.
  */
 
-const STATUS_URL = new URL("../status.json", import.meta.url);
+import { DEMO_BOTS } from "./demo-data.js";
+
+const BUNDLED_URL = new URL("../status.json", import.meta.url);
+const TIMEOUT_MS = 4000;
 
 /**
- * Load the current bot list. `?t=` plus cache: "no-store" so a static server
- * cannot keep serving the copy from before bin/office-status ran.
- * @returns {Promise<object[]>}
+ * @param {unknown} data
+ * @returns {object[]}
  */
-export async function fetchStatus() {
-  const url = new URL(STATUS_URL.href);
-  url.searchParams.set("t", String(Date.now()));
-  const res = await fetch(url, { cache: "no-store" });
-  if (!res.ok) {
-    throw new Error(`status.json responded ${res.status}`);
+export function parseStatus(data) {
+  const list = Array.isArray(data)
+    ? data
+    : (data && typeof data === "object" && Array.isArray(data.bots) ? data.bots : null);
+  if (!list) {
+    throw new Error("status must be an array or {bots: [...]}");
   }
-  const data = await res.json();
-  if (!Array.isArray(data)) {
-    throw new Error("status.json must be an array");
+  return list.filter((bot) => bot && typeof bot === "object" && bot.id != null);
+}
+
+function hostOf(url) {
+  try {
+    const host = new URL(url, window.location.href).host;
+    return host || url;
+  } catch {
+    return url;
   }
-  return data;
+}
+
+async function fetchStatusAt(url) {
+  const busted = new URL(url, window.location.href);
+  busted.searchParams.set("t", String(Date.now()));
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+  try {
+    const res = await fetch(busted, { cache: "no-store", signal: ctrl.signal });
+    if (!res.ok) {
+      throw new Error(`status responded ${res.status}`);
+    }
+    return parseStatus(await res.json());
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * @param {string} configuredUrl blank uses the bundled file only
+ * @returns {Promise<{
+ *   bots: object[],
+ *   source: { kind: "live" | "bundled" | "demo", host?: string, remoteFailed?: boolean },
+ *   fetchedAt: number | null,
+ * }>}
+ */
+export async function loadStatus(configuredUrl) {
+  const remote = String(configuredUrl || "").trim();
+  if (remote) {
+    try {
+      const bots = await fetchStatusAt(remote);
+      return {
+        bots,
+        source: { kind: "live", host: hostOf(remote) },
+        fetchedAt: Date.now(),
+      };
+    } catch {
+      /* fall through to the bundled file */
+    }
+  }
+  try {
+    const bots = await fetchStatusAt(BUNDLED_URL.href);
+    return {
+      bots,
+      source: { kind: "bundled", remoteFailed: Boolean(remote) },
+      fetchedAt: Date.now(),
+    };
+  } catch {
+    return {
+      bots: DEMO_BOTS.map((bot) => ({ ...bot })),
+      source: { kind: "demo", remoteFailed: Boolean(remote) },
+      fetchedAt: null,
+    };
+  }
 }
 
 function sameBot(a, b) {
@@ -40,8 +103,7 @@ function sameBot(a, b) {
 
 /**
  * Compare two snapshots by id. Order in `added` follows `next`.
- * Bots keep their desks across polls; only appearance, disappearance, and
- * field changes are reported. Reordering the file does not count as a move.
+ * Reordering the file does not count as a move.
  * @param {object[]} previous
  * @param {object[]} next
  * @returns {{ added: object[], removed: object[], updated: object[] }}
@@ -65,29 +127,52 @@ export function diffStatus(previous, next) {
 }
 
 /**
- * Poll status.json every 5s and hand the snapshot plus the diff to `onUpdate`.
- * Overlapping ticks are skipped. Fetch failures keep the last good snapshot
- * and are not logged — a static server blip should not spam the console.
- * @param {(bots: object[], diff: {added: object[], removed: object[], updated: object[]}) => void} onUpdate
+ * Poll every 5s. Overlapping ticks collapse into one follow-up.
+ * Fetch failures are handled inside loadStatus (bundled, then demo) and
+ * are not logged — a blip should not spam the console.
+ *
+ * @param {(
+ *   bots: object[],
+ *   diff: { added: object[], removed: object[], updated: object[] },
+ *   meta: { source: { kind: string, host?: string, remoteFailed?: boolean }, fetchedAt: number | null },
+ * ) => void} onUpdate
+ * @param {() => string} getUrl
  * @param {number} [intervalMs]
- * @returns {() => void} stop
+ * @returns {{ stop: () => void, refresh: () => Promise<void> }}
  */
-export function pollStatus(onUpdate, intervalMs = 5000) {
+export function pollStatus(onUpdate, getUrl, intervalMs = 5000) {
   let previous = [];
   let stopped = false;
   let busy = false;
+  let again = false;
+  let lastFetchedAt = null;
 
   async function tick() {
-    if (stopped || busy) return;
+    if (stopped) return;
+    if (busy) {
+      again = true;
+      return;
+    }
     busy = true;
     try {
-      const next = await fetchStatus();
-      if (stopped) return;
-      const diff = diffStatus(previous, next);
-      previous = next;
-      onUpdate(next, diff);
-    } catch {
-      /* keep the previous snapshot */
+      do {
+        again = false;
+        let configured = "";
+        try {
+          configured = getUrl() || "";
+        } catch {
+          configured = "";
+        }
+        const result = await loadStatus(configured);
+        if (stopped) return;
+        if (result.fetchedAt) lastFetchedAt = result.fetchedAt;
+        const diff = diffStatus(previous, result.bots);
+        previous = result.bots;
+        onUpdate(result.bots, diff, {
+          source: result.source,
+          fetchedAt: lastFetchedAt,
+        });
+      } while (again && !stopped);
     } finally {
       busy = false;
     }
@@ -95,8 +180,13 @@ export function pollStatus(onUpdate, intervalMs = 5000) {
 
   tick();
   const id = setInterval(tick, intervalMs);
-  return () => {
-    stopped = true;
-    clearInterval(id);
+  return {
+    stop() {
+      stopped = true;
+      clearInterval(id);
+    },
+    refresh() {
+      return tick();
+    },
   };
 }

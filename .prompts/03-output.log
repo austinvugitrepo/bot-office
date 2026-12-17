@@ -1,0 +1,7 @@
+I'll start by reading the current office, HUD, status, and camera code so the second pass stays in my files and leaves the bot models alone.
+
+Pass 1 already has the roster, poll, and orbit controls. I'll frame the camera on the occupied front-row desks and add the status fallback, settings, and HUD sheet in my own files, leaving the bot models alone.
+
+Coder has updated the character module while I was working. I'll re-read its exported API and sprite sizes so the camera and HUD stay compatible.
+
+The floating bots sit higher than the old seated rigs, and name tags are already drawn at 1024px in the character module. I'll raise the camera box to include the bubbles and keep the orbit pivot on the desks.Error: Internal error: "Agent stopped retrying: Agent turn stopped after repeated resume attempts made no progress"

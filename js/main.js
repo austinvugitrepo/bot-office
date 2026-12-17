@@ -4,18 +4,17 @@ import { createOffice } from "./office.js";
 import { createCharacter } from "./characters.js";
 import { createHud } from "./hud.js";
 import { pollStatus } from "./status.js";
+import { loadStatusUrl } from "./settings.js";
+import { applyFrame, applyProjection, projectionFor, solveFrame } from "./camera.js";
 
 /**
- * Bootstrap: renderer, home camera, orbit controls, and the status poll.
+ * Bootstrap: renderer, orbit controls, desk assignment, and the status poll.
  *
- * The home camera sits in the +X / +Y / +Z octant looking at the floor.
- * Distance grows as the aspect gets narrower so the occupied desks stay
- * inside a 1280×800 frame and a 390×844 frame. Characters copy that
- * camera position once (as `audience`) and turn their faces toward it.
+ * Desks fill from the front row (the seats nearest the +Z camera) outward
+ * from the middle, so occupied chairs stay next to each other. The camera
+ * frames that cluster until the user orbits, zooms, or pans. Recenter turns
+ * the automatic framing back on.
  */
-
-const HOME_TARGET = new THREE.Vector3(0.1, 0.9, -0.15);
-const HOME_DIR = new THREE.Vector3(0.82, 0.92, 1.02).normalize();
 
 const canvas = document.querySelector("#view");
 const renderer = new THREE.WebGLRenderer({
@@ -51,46 +50,99 @@ controls.touches.TWO = THREE.TOUCH.DOLLY_PAN;
 const slots = createOffice(scene);
 const audience = new THREE.Vector3();
 
-/** World distance that fits the whole desk grid at this aspect. */
-function frameDistance(aspect) {
-  if (aspect >= 1.15) return 16.2;
-  if (aspect >= 0.85) return 19;
-  if (aspect >= 0.6) return 25;
-  return 32.5;
+// Front row first (largest Z, nearest the home camera), each row packed
+// from its middle seat outward so new bots sit beside the ones already there.
+const seatOrder = orderSeats(slots);
+const occupied = new Array(slots.length).fill(null);
+const byId = new Map();
+
+let autoFrame = true;
+let expandedCover = 0.38;
+
+function orderSeats(deskSlots) {
+  const rows = new Map();
+  deskSlots.forEach((slot, index) => {
+    const key = Math.round(slot.position.z * 2) / 2;
+    if (!rows.has(key)) rows.set(key, []);
+    rows.get(key).push({ index, x: slot.position.x });
+  });
+  const keys = [...rows.keys()].sort((a, b) => b - a);
+  const order = [];
+  for (const key of keys) {
+    const row = rows.get(key).slice().sort((a, b) => a.x - b.x);
+    const mid = (row.length - 1) >> 1;
+    order.push(row[mid].index);
+    for (let step = 1; step < row.length; step++) {
+      if (mid - step >= 0) order.push(row[mid - step].index);
+      if (mid + step < row.length) order.push(row[mid + step].index);
+    }
+  }
+  return order;
 }
 
-function frameCamera() {
-  const aspect = camera.aspect || 1;
-  camera.fov = aspect < 0.75 ? 48 : 42;
-  camera.updateProjectionMatrix();
-  const dist = frameDistance(aspect);
-  audience.copy(HOME_TARGET).addScaledVector(HOME_DIR, dist);
-  camera.position.copy(audience);
-  controls.target.copy(HOME_TARGET);
-  controls.update();
+function nextFree() {
+  for (const index of seatOrder) {
+    if (occupied[index] == null) return index;
+  }
+  return -1;
+}
+
+function hasGap() {
+  let seenEmpty = false;
+  for (const index of seatOrder) {
+    if (occupied[index] == null) seenEmpty = true;
+    else if (seenEmpty) return true;
+  }
+  return false;
+}
+
+function packedPositions(count) {
+  const pts = [];
+  const n = Math.min(Math.max(count, 0), seatOrder.length);
+  for (let i = 0; i < n; i++) pts.push(slots[seatOrder[i]].position);
+  if (pts.length === 0 && seatOrder.length) pts.push(slots[seatOrder[0]].position);
+  return pts;
+}
+
+function currentPositions() {
+  const pts = [];
+  for (let i = 0; i < occupied.length; i++) {
+    if (occupied[i]) pts.push(slots[i].position);
+  }
+  if (pts.length === 0) return packedPositions(2);
+  return pts;
+}
+
+function viewportOpts() {
+  const width = window.innerWidth;
+  const height = Math.max(window.innerHeight, 1);
+  let sheetCover = 0;
+  // Match the bottom-sheet breakpoint in css/style.css.
+  if (width <= 720) {
+    const hudEl = document.getElementById("hud");
+    if (hudEl && !hudEl.classList.contains("collapsed") && hudEl.querySelector(".bot")) {
+      const rect = hudEl.getBoundingClientRect();
+      if (rect.height > 80) expandedCover = Math.min(0.62, rect.height / height);
+    }
+    sheetCover = expandedCover;
+  }
+  return { width, height, sheetCover };
+}
+
+function frameTo(positions) {
+  const solution = solveFrame(positions, viewportOpts());
+  applyFrame(camera, controls, solution);
+  audience.copy(camera.position);
 }
 
 function resize() {
   const w = window.innerWidth;
   const h = Math.max(window.innerHeight, 1);
   camera.aspect = w / h;
-  camera.updateProjectionMatrix();
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(w, h, false);
-}
-
-resize();
-frameCamera();
-window.addEventListener("resize", resize);
-
-// Desk assignment is stable: existing ids keep their chair, new ids take
-// the lowest free slot. Empty desks stay empty. Past 10 bots, the HUD
-// still lists them but they have no chair.
-const occupied = new Array(slots.length).fill(null);
-const byId = new Map();
-
-function nextFree() {
-  return occupied.findIndex((entry) => entry == null);
+  if (autoFrame) frameTo(currentPositions());
+  else applyProjection(camera, projectionFor(viewportOpts()));
 }
 
 function spawn(bot) {
@@ -123,27 +175,68 @@ function despawn(id) {
   if (focus && focus.id === id) focus = null;
 }
 
+/**
+ * Pull seated bots back into a contiguous front-row block. characters.js
+ * binds a bot to its slot at creation and has no move API, so a bot that
+ * is on the wrong chair is disposed and created again on the free seat.
+ */
+function compact(bots) {
+  const seated = bots.slice(0, seatOrder.length);
+  const want = new Map();
+  seated.forEach((bot, i) => want.set(bot.id, seatOrder[i]));
+
+  for (const [id, character] of [...byId.entries()]) {
+    const slot = want.get(id);
+    if (slot == null) {
+      despawn(id);
+      continue;
+    }
+    const index = character ? occupied.indexOf(character) : -1;
+    if (index !== slot) despawn(id);
+  }
+  for (const bot of seated) {
+    if (!byId.has(bot.id)) spawn(bot);
+    else refresh(bot);
+  }
+  for (const bot of bots.slice(seatOrder.length)) {
+    if (byId.get(bot.id)) despawn(bot.id);
+    if (!byId.has(bot.id)) byId.set(bot.id, null);
+  }
+}
+
 const focusPoint = new THREE.Vector3();
 let focus = null;
 
 function focusBot(id) {
   const character = byId.get(id);
   if (!character) return;
-  character.focusPoint(focusPoint);
+  autoFrame = false;
+  focus = null;
+  const index = occupied.indexOf(character);
+  const anchor = index >= 0 ? slots[index].position : focusPoint;
+  if (index < 0) character.focusPoint(anchor);
   const fromOffset = camera.position.clone().sub(controls.target);
-  const dist = camera.aspect < 0.75 ? 8.4 : 6.6;
-  const toOffset = fromOffset.clone().normalize().multiplyScalar(dist);
+  const direction = fromOffset.lengthSq() > 0.25 ? fromOffset : null;
+  const solution = solveFrame([anchor], viewportOpts(), direction);
+  applyProjection(camera, solution);
   focus = {
     id,
     u: 0,
     fromTarget: controls.target.clone(),
-    toTarget: focusPoint.clone(),
+    toTarget: solution.target.clone(),
     fromOffset,
-    toOffset,
+    toOffset: solution.position.clone().sub(solution.target),
   };
 }
 
+function recenter() {
+  autoFrame = true;
+  focus = null;
+  frameTo(currentPositions());
+}
+
 controls.addEventListener("start", () => {
+  autoFrame = false;
   focus = null;
 });
 
@@ -151,21 +244,43 @@ function stepFocus(dt) {
   if (!focus) return;
   focus.u = Math.min(1, focus.u + dt / 0.75);
   const k = focus.u * focus.u * (3 - 2 * focus.u);
-  const target = focus.fromTarget.clone().lerp(focus.toTarget, k);
+  const nextTarget = focus.fromTarget.clone().lerp(focus.toTarget, k);
   const offset = focus.fromOffset.clone().lerp(focus.toOffset, k);
-  controls.target.copy(target);
-  camera.position.copy(target).add(offset);
+  controls.target.copy(nextTarget);
+  camera.position.copy(nextTarget).add(offset);
   if (focus.u >= 1) focus = null;
 }
 
-const hud = createHud(focusBot);
-
-pollStatus((bots, diff) => {
-  for (const bot of diff.removed) despawn(bot.id);
-  for (const bot of diff.added) spawn(bot);
-  for (const bot of diff.updated) refresh(bot);
-  hud.setBots(bots);
+let subscription;
+const hud = createHud({
+  onFocus: focusBot,
+  onRecenter: recenter,
+  onStatusUrlChange() {
+    subscription?.refresh();
+  },
 });
+
+function onStatus(bots, diff, meta) {
+  for (const bot of diff.removed) despawn(bot.id);
+  const gap = hasGap();
+  hud.setBots(bots);
+  hud.setSource(meta);
+  const rosterChanged = diff.added.length > 0 || diff.removed.length > 0;
+  if (autoFrame && rosterChanged) {
+    const n = Math.min(bots.length, seatOrder.length);
+    frameTo(n > 0 ? packedPositions(n) : currentPositions());
+  }
+  if (gap) compact(bots);
+  else {
+    for (const bot of diff.added) spawn(bot);
+    for (const bot of diff.updated) refresh(bot);
+  }
+}
+
+subscription = pollStatus(onStatus, loadStatusUrl);
+
+resize();
+window.addEventListener("resize", resize);
 
 const clock = new THREE.Clock();
 

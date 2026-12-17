@@ -1,7 +1,10 @@
 /**
- * 2D roster. Desktop: a panel in the top-left. Narrow viewports: the same
- * panel is a bottom sheet (see css/style.css). Tapping a row calls onFocus(id).
+ * Roster overlay. Desktop: a panel in the top-left. Narrow viewports: a
+ * bottom sheet that collapses to a handle (see css/style.css).
+ * Tapping a row calls onFocus(id). Recenter and the status URL live here.
  */
+
+import { loadStatusUrl, resetStatusUrl, saveStatusUrl } from "./settings.js";
 
 function hueFromId(id) {
   let h = 2166136261;
@@ -33,32 +36,146 @@ export function formatUpdated(iso, now = Date.now()) {
   return `updated ${days}d ago`;
 }
 
+function formatFetched(ts) {
+  if (!ts) return "";
+  try {
+    const clock = new Date(ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    return `fetched ${clock}`;
+  } catch {
+    return "";
+  }
+}
+
+function sourceLabel(source) {
+  if (!source || source.kind === "bundled") return "Bundled";
+  if (source.kind === "demo") return "Demo data";
+  if (source.kind === "live") return `Live: ${source.host || "remote"}`;
+  return "Bundled";
+}
+
+const GEAR_SVG = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M19.4 13.5a7.7 7.7 0 0 0 .1-1.5 7.7 7.7 0 0 0-.1-1.5l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-2.6-1.5l-.4-2.5h-4l-.4 2.5a7.6 7.6 0 0 0-2.6 1.5l-2.4-1-2 3.4 2 1.6a7.7 7.7 0 0 0-.1 1.5 7.7 7.7 0 0 0 .1 1.5l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 0 0 2.6 1.5l.4 2.5h4l.4-2.5a7.6 7.6 0 0 0 2.6-1.5l2.4 1 2-3.4-2-1.6ZM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7Z"/></svg>`;
+
 /**
- * @param {(id: string) => void} onFocus
+ * @param {{
+ *   onFocus: (id: string) => void,
+ *   onRecenter: () => void,
+ *   onStatusUrlChange: (url: string) => void,
+ * }} handlers
  */
-export function createHud(onFocus) {
+export function createHud(handlers) {
+  const { onFocus, onRecenter, onStatusUrlChange } = handlers;
   const root = document.createElement("aside");
   root.id = "hud";
   root.innerHTML = `
-    <div class="sheet-handle" aria-hidden="true"></div>
-    <header>
-      <h1>Bot Office</h1>
-      <button type="button" id="hud-toggle" aria-expanded="true" aria-controls="hud-body">Hide</button>
-    </header>
-    <div class="hud-body" id="hud-body"></div>
+    <button type="button" class="sheet-handle" id="hud-handle" aria-expanded="true" aria-controls="hud-panel">
+      <span class="handle-bar" aria-hidden="true"></span>
+      <span class="visually-hidden">Hide roster</span>
+    </button>
+    <div class="hud-panel" id="hud-panel">
+      <header>
+        <h1>Bot Office</h1>
+        <div class="header-actions">
+          <button type="button" id="hud-recenter">Recenter</button>
+          <button type="button" id="hud-gear" aria-expanded="false" aria-controls="hud-settings" aria-label="Settings">${GEAR_SVG}</button>
+          <button type="button" id="hud-toggle" aria-expanded="true" aria-controls="hud-body">Hide</button>
+        </div>
+      </header>
+      <div class="hud-scroll">
+        <div class="hud-meta" id="hud-meta">
+          <span id="hud-source">Bundled</span>
+          <span id="hud-fetched"></span>
+        </div>
+        <p class="offline" id="hud-offline" hidden>offline - showing demo data</p>
+        <form class="settings" id="hud-settings" hidden>
+          <label for="status-url">Status URL</label>
+          <p class="hint">Blank uses the bundled ./status.json file.</p>
+          <input id="status-url" name="statusUrl" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://example.com/status.json" />
+          <p class="settings-note" id="status-note" hidden></p>
+          <div class="settings-actions">
+            <button type="submit" id="status-save">Save</button>
+            <button type="button" id="status-reset">Reset</button>
+          </div>
+        </form>
+        <div class="hud-body" id="hud-body"></div>
+      </div>
+    </div>
   `;
   document.body.appendChild(root);
 
+  const handle = root.querySelector("#hud-handle");
+  const handleText = handle.querySelector(".visually-hidden");
   const toggle = root.querySelector("#hud-toggle");
+  const gear = root.querySelector("#hud-gear");
+  const settings = root.querySelector("#hud-settings");
+  const urlInput = root.querySelector("#status-url");
+  const note = root.querySelector("#status-note");
+  const sourceEl = root.querySelector("#hud-source");
+  const fetchedEl = root.querySelector("#hud-fetched");
+  const offlineEl = root.querySelector("#hud-offline");
   const body = root.querySelector("#hud-body");
   let bots = [];
   let collapsed = false;
+  let fetchedAt = null;
 
-  toggle.addEventListener("click", () => {
-    collapsed = !collapsed;
+  function setCollapsed(next) {
+    collapsed = next;
     root.classList.toggle("collapsed", collapsed);
+    const expanded = collapsed ? "false" : "true";
     toggle.textContent = collapsed ? "Show" : "Hide";
-    toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    toggle.setAttribute("aria-expanded", expanded);
+    handle.setAttribute("aria-expanded", expanded);
+    handleText.textContent = collapsed ? "Show roster" : "Hide roster";
+  }
+
+  function toggleCollapsed() {
+    setCollapsed(!collapsed);
+  }
+
+  toggle.addEventListener("click", toggleCollapsed);
+  handle.addEventListener("click", toggleCollapsed);
+  root.querySelector("#hud-recenter").addEventListener("click", () => onRecenter());
+
+  function setNote(text) {
+    note.hidden = !text;
+    note.textContent = text || "";
+  }
+
+  function openSettings() {
+    const open = settings.hidden;
+    settings.hidden = !open;
+    gear.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) {
+      urlInput.value = loadStatusUrl();
+      setNote("");
+      urlInput.focus();
+    }
+  }
+
+  gear.addEventListener("click", openSettings);
+
+  settings.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const raw = urlInput.value.trim();
+    if (raw) {
+      try {
+        // Accept absolute URLs and paths relative to this page.
+        new URL(raw, window.location.href);
+      } catch {
+        setNote("Enter a full URL, or leave the field blank.");
+        return;
+      }
+    }
+    const saved = saveStatusUrl(raw);
+    urlInput.value = saved;
+    setNote(saved ? "Saved." : "Using bundled ./status.json.");
+    onStatusUrlChange(saved);
+  });
+
+  root.querySelector("#status-reset").addEventListener("click", () => {
+    resetStatusUrl();
+    urlInput.value = "";
+    setNote("Using bundled ./status.json.");
+    onStatusUrlChange("");
   });
 
   function render() {
@@ -120,19 +237,37 @@ export function createHud(onFocus) {
     }
   }
 
-  // Relative times drift even when status.json doesn't. Refresh only the
+  // Relative times drift even when the roster doesn't. Refresh only the
   // timestamps so avatar images are not re-requested every tick.
   const clock = window.setInterval(() => {
     const labels = body.querySelectorAll(".when");
     labels.forEach((label, i) => {
       if (bots[i]) label.textContent = formatUpdated(bots[i].updatedAt);
     });
+    if (fetchedAt) fetchedEl.textContent = formatFetched(fetchedAt);
   }, 15000);
 
   return {
     setBots(next) {
       bots = next.slice();
       render();
+    },
+    setSource(meta) {
+      const source = meta?.source;
+      sourceEl.textContent = sourceLabel(source);
+      fetchedAt = meta?.fetchedAt || null;
+      fetchedEl.textContent = formatFetched(fetchedAt);
+      const demo = source?.kind === "demo";
+      offlineEl.hidden = !demo;
+      if (demo) {
+        sourceEl.title = "Status URL and bundled status.json both failed";
+      } else if (source?.kind === "bundled" && source.remoteFailed) {
+        sourceEl.title = "Status URL failed; showing bundled ./status.json";
+      } else if (source?.kind === "live") {
+        sourceEl.title = "Fetching the saved Status URL";
+      } else {
+        sourceEl.title = "Bundled ./status.json";
+      }
     },
     dispose() {
       window.clearInterval(clock);
@@ -150,7 +285,6 @@ function attachAvatar(img, bot) {
     fallback.textContent = initialsOf(bot.name, bot.id);
     img.replaceWith(fallback);
     if (!url) return;
-    // The file may show up later (same 15s cadence as the 3D face).
     window.setTimeout(() => {
       const retry = document.createElement("img");
       retry.className = "avatar";
