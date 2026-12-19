@@ -5,7 +5,16 @@ import { createCharacter } from "./characters.js";
 import { createHud } from "./hud.js";
 import { pollStatus } from "./status.js";
 import { loadStatusUrl } from "./settings.js";
-import { applyFrame, applyProjection, officeProjectionFor, solveFrame, solveOfficeFrame, fitRoomDistance } from "./camera.js";
+import {
+  applyFrame,
+  applyProjection,
+  officeProjectionFor,
+  solveOfficeFrame,
+  solveInteriorFocus,
+  fitRoomDistance,
+  INTERIOR_CAM,
+  INTERIOR_TARGET,
+} from "./camera.js";
 import { createLife } from "./life.js";
 
 /**
@@ -32,17 +41,16 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 80);
+const camera = new THREE.PerspectiveCamera(72, 1, 0.08, 80);
 
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
-controls.minPolarAngle = 0.32;
-// Stay well above the horizon so the camera cannot swing through the floor
-// or look out past the room into the backdrop.
-controls.maxPolarAngle = Math.PI / 2 - 0.42;
-controls.minDistance = 4.5;
-controls.maxDistance = 30;
+// High-angle interior ceiling view: stay looking down into the room.
+controls.minPolarAngle = 0.18;
+controls.maxPolarAngle = 1.08;
+controls.minDistance = 3.1;
+controls.maxDistance = 12.2;
 controls.screenSpacePanning = false;
 controls.zoomSpeed = 0.85;
 controls.rotateSpeed = 0.75;
@@ -52,6 +60,7 @@ controls.touches.TWO = THREE.TOUCH.DOLLY_PAN;
 const slots = createOffice(scene);
 const life = createLife(slots);
 window.__botOfficeLife = life; // debug hook for headless checks
+window.__botOfficeCamera = { camera, controls };
 const audience = new THREE.Vector3();
 
 // Front row first (largest Z, nearest the home camera), each row packed
@@ -142,26 +151,32 @@ function frameTo(_positions) {
 }
 
 function updateZoomLimit() {
-  // Never let the user dolly out past the fitted office view (plus a hair),
-  // so the dark studio backdrop never turns into wasted empty space.
+  // Keep the camera inside the enclosed room; zoom-out cannot push it
+  // through a wall or above the ceiling.
   const fit = fitRoomDistance(viewportOpts());
-  controls.maxDistance = Math.max(controls.minDistance + 1, fit * 1.04);
+  controls.maxDistance = Math.max(controls.minDistance + 0.6, fit);
 }
 
-// Keep the orbit target inside the office floor so panning cannot drift
-// the view off into the backdrop.
-const TARGET_BOUNDS = { minX: -6.4, maxX: 6.4, minZ: -4.8, maxZ: 4.4, minY: 0.2, maxY: 2.2 };
+function clampAxis(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+// Keep the orbit target and the camera itself inside the enclosed interior
+// so panning / orbiting cannot leave the room or clip through a wall.
 function clampTarget() {
   const t = controls.target;
-  const cx = Math.min(TARGET_BOUNDS.maxX, Math.max(TARGET_BOUNDS.minX, t.x));
-  const cy = Math.min(TARGET_BOUNDS.maxY, Math.max(TARGET_BOUNDS.minY, t.y));
-  const cz = Math.min(TARGET_BOUNDS.maxZ, Math.max(TARGET_BOUNDS.minZ, t.z));
+  const cx = clampAxis(t.x, INTERIOR_TARGET.minX, INTERIOR_TARGET.maxX);
+  const cy = clampAxis(t.y, INTERIOR_TARGET.minY, INTERIOR_TARGET.maxY);
+  const cz = clampAxis(t.z, INTERIOR_TARGET.minZ, INTERIOR_TARGET.maxZ);
   if (cx !== t.x || cy !== t.y || cz !== t.z) {
     camera.position.x += cx - t.x;
     camera.position.y += cy - t.y;
     camera.position.z += cz - t.z;
     t.set(cx, cy, cz);
   }
+  camera.position.x = clampAxis(camera.position.x, INTERIOR_CAM.minX, INTERIOR_CAM.maxX);
+  camera.position.y = clampAxis(camera.position.y, INTERIOR_CAM.minY, INTERIOR_CAM.maxY);
+  camera.position.z = clampAxis(camera.position.z, INTERIOR_CAM.minZ, INTERIOR_CAM.maxZ);
 }
 
 function resize() {
@@ -252,7 +267,7 @@ function focusBot(id) {
   anchor.y = Math.max(0.6, anchor.y - 0.5);
   const fromOffset = camera.position.clone().sub(controls.target);
   const direction = fromOffset.lengthSq() > 0.25 ? fromOffset : null;
-  const solution = solveFrame([anchor], viewportOpts(), direction);
+  const solution = solveInteriorFocus(anchor, viewportOpts(), direction);
   applyProjection(camera, officeProjectionFor(viewportOpts()));
   focus = {
     id,
@@ -342,6 +357,9 @@ function animate() {
   }
   stepFocus(dt);
   controls.update();
+  // Residual orbit damping must not drag the default / Recenter view off
+  // the interior ceiling frame after the user taps Recenter.
+  if (autoFrame && !focus) frameTo(currentPositions());
   clampTarget();
   renderer.render(scene, camera);
 }

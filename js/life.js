@@ -1,7 +1,7 @@
 import * as THREE from "three";
 
 /**
- * Lively state-driven bot life (v1.2).
+ * Lively state-driven bot life (v1.3).
  *
  *  - status === "working": seated at its own desk, facing the monitor.
  *  - otherwise (idle / away): hangs out at one of the office hangout spots
@@ -9,9 +9,8 @@ import * as THREE from "three";
  *    dwelling 9-18 s, then hop-strolls to another free spot.
  *
  * Spots are reserved the moment a bot picks one and released when it leaves,
- * so two bots never share a spot. Paths follow open lanes (back lane, middle
- * aisle, front lane, west / east strips) through a small waypoint graph so
- * strolling bots walk around desks instead of through them.
+ * so two bots never share a spot. Paths follow open lanes around cubicle
+ * partitions and enter / leave each desk through that cubicle's open side.
  *
  * Non-working bots are placed at their spots immediately on first load so
  * the very first frame already shows a lively office.
@@ -23,61 +22,13 @@ const TURN_RATE = 7;
 const DWELL_MIN = 9;
 const DWELL_MAX = 18;
 
-// Lane waypoints (world x, z).
-const NODES = {
-  wb1: [-6.0, -4.05],
-  wb2: [-3.4, -4.05],
-  wb3: [2.3, -4.05],
-  wb4: [4.0, -4.05],
-  wb5: [6.9, -4.05],
-  wm1: [-6.0, -0.52],
-  wm2: [6.1, -0.52],
-  wf1: [-6.0, 3.05],
-  wf2: [-3.4, 3.05],
-  wf3: [0, 3.05],
-  wf4: [3.4, 3.05],
-  wf5: [6.1, 3.05],
-  e1: [6.1, 2.45],
-  // Desk "gates": just behind each chair (chair side faces -Z).
-  b0: [-4.75, -3.45], b1: [-2.48, -3.45], b2: [-0.2, -3.45], b3: [2.08, -3.45], b4: [4.35, -3.45],
-  f0: [-4.75, 0.16], f1: [-2.48, 0.16], f2: [-0.2, 0.16], f3: [2.08, 0.16], f4: [4.35, 0.16],
-};
-
-const EDGES = [
-  ["wb1", "wb2"], ["wb2", "wb3"], ["wb3", "wb4"], ["wb4", "wb5"],
-  ["wm1", "wm2"],
-  ["wf1", "wf2"], ["wf2", "wf3"], ["wf3", "wf4"], ["wf4", "wf5"],
-  ["wb1", "wm1"], ["wm1", "wf1"],
-  ["wb5", "wm2"], ["wm2", "wf5"], ["wf5", "e1"],
-  // back-row gates -> back lane
-  ["b0", "wb1"], ["b0", "wb2"], ["b1", "wb2"], ["b2", "wb2"], ["b2", "wb3"],
-  ["b3", "wb3"], ["b4", "wb3"], ["b4", "wb4"],
-  // front-row gates -> middle aisle
-  ["f0", "wm1"], ["f1", "wm1"], ["f2", "wm1"], ["f2", "wm2"], ["f3", "wm2"], ["f4", "wm2"],
-];
-
-const SPOT_LINKS = {
-  "couch-a": ["e1", "wf5"],
-  "couch-b": ["e1", "wf5"],
-  "coffee-a": ["wm1"],
-  "coffee-b": ["wm1", "wb1"],
-  "cooler-a": ["wm1", "wf1"],
-  "cooler-b": ["wf1"],
-  "whiteboard-a": ["wb2", "wb3"],
-  "whiteboard-b": ["wb2", "wb3"],
-  "bookcase-a": ["wb4", "wb5"],
-  "bookcase-b": ["wb4", "wb5"],
-  "lounge-a": ["wf5", "wf4"],
-  "lounge-b": ["wm2"],
-};
-
 const INITIAL_ORDER = [
   "couch-a", "coffee-a", "whiteboard-a", "cooler-a", "bookcase-a", "lounge-a",
   "couch-b", "coffee-b", "whiteboard-b", "cooler-b", "bookcase-b", "lounge-b",
 ];
 
 function deskGate(slotIndex) {
-  return slotIndex < 5 ? `b${slotIndex}` : `f${slotIndex - 5}`;
+  return `e${slotIndex}`;
 }
 
 function rand(a, b) {
@@ -101,11 +52,16 @@ export function createLife(slots) {
   const bots = new Map();
   let initialDone = false;
 
+  const NODES = (slots.nav && slots.nav.nodes) || {};
+  const EDGES = (slots.nav && slots.nav.edges) || [];
+  const SPOT_LINKS = (slots.nav && slots.nav.spotLinks) || {};
+
   const graph = new Map();
   for (const id of Object.keys(NODES)) graph.set(id, []);
   for (const [a, b] of EDGES) {
     const pa = NODES[a];
     const pb = NODES[b];
+    if (!pa || !pb || !graph.has(a) || !graph.has(b)) continue;
     const d = Math.hypot(pa[0] - pb[0], pa[1] - pb[1]);
     graph.get(a).push([b, d]);
     graph.get(b).push([a, d]);
@@ -162,6 +118,7 @@ export function createLife(slots) {
 
   function linksAt(rec) {
     if (rec.atSpot) return SPOT_LINKS[rec.atSpot.id] || ["wm1"];
+    // Leave through this cubicle's open-side entry, never through a partition.
     return [deskGate(rec.slotIndex)];
   }
 
@@ -209,6 +166,7 @@ export function createLife(slots) {
     const startLinks = linksAt(rec);
     releaseSpot(rec);
     const p = rec.slot.position;
+    // Arrive at the chair by walking in through the cubicle's open side.
     beginWalk(rec, route(from, startLinks, { x: p.x, y: 0, z: p.z }, [deskGate(rec.slotIndex)]), null);
   }
 

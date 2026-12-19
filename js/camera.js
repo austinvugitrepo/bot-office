@@ -275,26 +275,36 @@ export function applyFrame(camera, controls, solution) {
 }
 
 /* -------------------------------------------------------------------------
- * v1.2: contained office framing.
+ * v1.3: true interior ceiling view.
  *
- * The default view frames the whole cutaway office (floor slab + walls +
- * floating name tags) so the room fills the viewport, shifted clear of the
- * desktop sidebar / mobile bottom sheet. The home direction stays in the
- * +X/+Y/+Z octant.
+ * The camera sits inside the enclosed room near ceiling height and looks
+ * down. Zoom-out is capped so the camera stays inside the walls. Desktop
+ * and portrait mobile both keep the HUD clear of the framed office.
  * ---------------------------------------------------------------------- */
 
 export const HOME_DIRECTION = HOME_DIR.clone();
-// Slightly higher vantage for the contained office view so the floor reads
-// larger on tall phone screens (less empty backdrop above / below the room).
-const OFFICE_DIR = new THREE.Vector3(0.42, 1.18, 1.25).normalize();
 
-// Office floor slab: x in [-7.5, 7.5], z in [-5.65, 5.15]; walls up to ~2.93.
-const ROOM_BOX = new THREE.Box3(
-  new THREE.Vector3(-7.62, -0.52, -5.78),
-  new THREE.Vector3(7.66, 2.75, 5.3),
-);
-// Slightly smaller box used to size the orbit zoom-out limit.
-const ROOM_FIT_MARGIN = 1.0;
+// Interior camera volume: inset from the four walls, floor, and ceiling
+// so the near plane never clips through a wall and reveals the exterior.
+export const INTERIOR_CAM = {
+  minX: -7.55,
+  maxX: 7.55,
+  minY: 1.55,
+  maxY: 6.92,
+  minZ: -5.45,
+  maxZ: 5.25,
+};
+
+export const INTERIOR_TARGET = {
+  minX: -6.1,
+  maxX: 6.1,
+  minY: 0.35,
+  maxY: 1.85,
+  minZ: -4.7,
+  maxZ: 4.15,
+};
+
+const OFFICE_DIR = new THREE.Vector3(0.28, 1.35, 1.05).normalize();
 
 const roomScratch = new THREE.PerspectiveCamera(40, 1, 0.08, 200);
 
@@ -304,9 +314,11 @@ function roomProfile(width, height, sheetCover) {
     const sheet = Math.min(0.62, Math.max(0, sheetCover || 0));
     const visibleBottom = 2 * sheet - 1;
     return {
-      fov: 42,
-      biasX: 0,
-      biasY: sheet,
+      fov: 120,
+      biasX: 0.03,
+      // Lift the office into the band above the bottom sheet, while leaving
+      // the ceiling in frame so the view stays inside the room.
+      biasY: sheet * 0.72,
       xMin: -0.97,
       xMax: 0.97,
       yMin: visibleBottom + 0.02,
@@ -316,9 +328,9 @@ function roomProfile(width, height, sheetCover) {
   // Desktop: the left panel covers roughly the left 28% of a 1280px window.
   const sidebar = Math.min(0.62, (368 / width) * 2);
   return {
-    fov: 36,
-    biasX: sidebar / 2,
-    biasY: 0.0,
+    fov: 104,
+    biasX: sidebar * 0.435,
+    biasY: -0.02,
     xMin: -1 + sidebar + 0.015,
     xMax: 0.985,
     yMin: -0.97,
@@ -360,28 +372,24 @@ function roomMeasure(distance, dir, offset, profile, aspect, box) {
   return { inside, minX, maxX, minY, maxY };
 }
 
-/** Closest distance at which `box` fits inside the profile's safe rect. */
-export function fitRoomDistance(viewport, direction, box = ROOM_BOX) {
-  const width = Math.max(viewport.width || 1, 1);
-  const height = Math.max(viewport.height || 1, 1);
-  const profile = roomProfile(width, height, viewport.sheetCover || 0);
-  const offset = roomViewOffset(profile, width, height);
-  const dir = direction ? direction.clone() : OFFICE_DIR.clone();
-  if (dir.lengthSq() < 1e-8) dir.copy(OFFICE_DIR);
-  dir.normalize();
-  const aspect = width / height;
-  let lo = 4;
-  let hi = 80;
-  for (let i = 0; i < 28; i++) {
-    const mid = (lo + hi) / 2;
-    if (roomMeasure(mid, dir, offset, profile, aspect, box).inside) hi = mid;
-    else lo = mid;
-  }
-  return hi;
+function clampVec(v, bounds) {
+  v.x = Math.min(bounds.maxX, Math.max(bounds.minX, v.x));
+  v.y = Math.min(bounds.maxY, Math.max(bounds.minY, v.y));
+  v.z = Math.min(bounds.maxZ, Math.max(bounds.minZ, v.z));
+  return v;
+}
+
+/** Largest orbit radius that still keeps the camera inside the room. */
+export function fitRoomDistance(viewport, direction) {
+  void viewport;
+  void direction;
+  // Interior view: zoom-out is limited by the enclosed camera volume,
+  // not by fitting a diorama into the viewport.
+  return 12.2;
 }
 
 /**
- * Default / Recenter frame: the whole office fitted into the visible area.
+ * Default / Recenter frame: inside the room near ceiling height, looking down.
  * @param {{ width: number, height: number, sheetCover?: number }} viewport
  * @param {THREE.Vector3} [direction]
  */
@@ -390,21 +398,55 @@ export function solveOfficeFrame(viewport, direction) {
   const height = Math.max(viewport.height || 1, 1);
   const profile = roomProfile(width, height, viewport.sheetCover || 0);
   const offset = roomViewOffset(profile, width, height);
-  const dir = direction ? direction.clone() : OFFICE_DIR.clone();
-  if (dir.lengthSq() < 1e-8) dir.copy(OFFICE_DIR);
-  dir.normalize();
-  // Phones: let the outer floor corners slip just past the side edges so the
-  // room fills the band above the bottom sheet instead of floating small.
-  const margin = width <= SHEET_MAX_WIDTH ? 0.9 : ROOM_FIT_MARGIN;
-  const distance = fitRoomDistance(viewport, dir) * margin;
-  ROOM_BOX.getCenter(center);
-  const lookTarget = center.clone();
+  const narrow = width <= SHEET_MAX_WIDTH;
+
+  // Desktop looks in from the south-east ceiling corner so the wide room
+  // fits beside the sidebar. Portrait mobile looks across from the east
+  // ceiling so the room's long axis follows the tall screen.
+  const lookTarget = narrow
+    ? new THREE.Vector3(0.1, 0.5, -0.6)
+    : new THREE.Vector3(-0.15, 0.4, -0.35);
+  const position = narrow
+    ? new THREE.Vector3(-7.45, 6.85, 5.22)
+    : new THREE.Vector3(0.0, 6.9, 5.22);
+
+  if (direction && direction.lengthSq() > 1e-8) {
+    const dir = direction.clone().normalize();
+    const distance = Math.min(6.6, position.distanceTo(lookTarget));
+    position.copy(lookTarget).addScaledVector(dir, distance);
+  }
+
+  clampVec(position, INTERIOR_CAM);
+  clampVec(lookTarget, INTERIOR_TARGET);
   return {
-    position: lookTarget.clone().addScaledVector(dir, distance),
+    position,
     target: lookTarget,
     fov: profile.fov,
     aspect: width / height,
-    distance,
+    distance: position.distanceTo(lookTarget),
+    viewOffset: offset,
+  };
+}
+
+/** Interior focus: stay inside the room while looking at one bot. */
+export function solveInteriorFocus(anchor, viewport, direction) {
+  const width = Math.max(viewport.width || 1, 1);
+  const height = Math.max(viewport.height || 1, 1);
+  const profile = roomProfile(width, height, viewport.sheetCover || 0);
+  const offset = roomViewOffset(profile, width, height);
+  const lookTarget = anchor.clone();
+  lookTarget.y = Math.max(0.7, Math.min(1.4, lookTarget.y));
+  clampVec(lookTarget, INTERIOR_TARGET);
+  const dir = direction && direction.lengthSq() > 1e-8 ? direction.clone().normalize() : OFFICE_DIR.clone();
+  const position = lookTarget.clone().addScaledVector(dir, 4.4);
+  position.y = Math.max(position.y, 3.15);
+  clampVec(position, INTERIOR_CAM);
+  return {
+    position,
+    target: lookTarget,
+    fov: profile.fov,
+    aspect: width / height,
+    distance: position.distanceTo(lookTarget),
     viewOffset: offset,
   };
 }

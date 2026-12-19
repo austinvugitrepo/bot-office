@@ -1098,18 +1098,10 @@ export function createCharacter(bot, slot, audience) {
   }
 
   function refreshPill() {
-    // Idle / away bots stay full opacity and lively; instead of a dull
-    // "away" pill they show what they are doing around the office.
+    // Idle / away bots stay full opacity and lively. Floating activity
+    // pills are reserved for working bots' task bubbles only.
     setGhost(false);
-    if (state === "working") {
-      away.visible = false;
-      return;
-    }
-    if (life.mode === "desk") {
-      away.visible = false;
-      return;
-    }
-    away.visible = true;
+    away.visible = false;
   }
 
   function apply(next) {
@@ -1280,10 +1272,12 @@ export function createCharacter(bot, slot, audience) {
       life.walkPhase = v;
     },
     setActivity(text, kind) {
+      // v1.3: idle hangout / stroll pills are intentionally not shown.
+      // Keep the API so life.js can still report activity internally.
       const next = text || "";
-      if (next === activityText) return;
       activityText = next;
-      replaceSpriteMap(away, makeActivityCanvas(next, kind), Math.max(0.92, 0.2 + next.length * 0.13));
+      void kind;
+      away.visible = false;
     },
     get deskSlot() {
       return slot;

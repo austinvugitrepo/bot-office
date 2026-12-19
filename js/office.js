@@ -1,31 +1,59 @@
 import * as THREE from "three";
 
 /**
- * Cutaway open-plan studio office.
+ * Enclosed interior studio office (v1.3).
  *
  * Frame (Three.js, Y-up, right-handed):
  *   - Local -Z is "forward". A desk's rotation.y is the yaw a seated bot
  *     copies onto its root so its face points straight at its monitor.
- *   - The home camera lives in +X/+Y/+Z, so desks yaw toward +Z/+X
- *     (DESK_YAW = -Math.PI + 0.42) — Austin immediately sees all 10 bots'
- *     glossy faces and upright white pill eyes on load, while the north (-Z)
- *     and west (-X) cutaway walls showcase windows, whiteboard, server rack,
- *     and coffee bar behind them.
+ *   - The home camera sits inside the room near ceiling height and looks
+ *     down into the office. Desks keep DESK_YAW so seated bots face their
+ *     monitors; each desk is wrapped in a 3-sided cubicle whose open side
+ *     is the chair / entry side (local +Z).
  *
  * createOffice(scene) adds the room and returns 10 desk slots:
- *   { position: Vector3 (chair, on the floor), rotation: yaw, monitorScreenMesh }
- * Also attaches slots.tick(time) for subtle animated LEDs and wall clock.
+ *   { position, rotation, monitorScreenMesh, entry, desk }
+ * Also attaches slots.tick(time), slots.hangoutSpots, and slots.nav.
  */
 
 const UP = new THREE.Vector3(0, 1, 0);
 
-export const STUDIO_BG = 0x1b1815;
+export const STUDIO_BG = 0xf3eee6;
 
-// Tunable layout.
-const DESK_YAW = -Math.PI + 0.42; // local -Z points toward (+0.41, 0, +0.91) — facing the +X/+Y/+Z camera
-const COL_X = [-4.55, -2.28, 0, 2.28, 4.55];
-const ROW_Z = [-2.25, 1.35];
-const SEAT_Z = 0.48; // chair / bot origin in desk-local space (+Z is behind the desktop)
+// Interior room (world units). Floor and ceiling run wall-to-wall.
+export const ROOM = {
+  minX: -8.7,
+  maxX: 8.7,
+  minZ: -6.55,
+  maxZ: 6.15,
+  wallH: 7.42,
+  ceilingY: 7.32,
+  thickness: 0.18,
+};
+
+// Tunable layout. Wider spacing than v1.2 so each desk can hold a cubicle
+// with a walk gap between neighboring partitions.
+export const DESK_YAW = -Math.PI + 0.42;
+export const COL_X = [-4.9, -2.45, 0, 2.45, 4.9];
+export const ROW_Z = [-2.35, 1.65];
+export const SEAT_Z = 0.48; // chair / bot origin in desk-local space (+Z is behind the desktop)
+export const CUBICLE_ENTRY_Z = 1.55; // desk-local +Z, just outside the open side
+
+const CUB_HALF_W = 0.9;
+const CUB_BACK = -0.94;
+const CUB_OPEN = 0.64;
+const CUB_H = 1.16;
+const CUB_T = 0.055;
+
+const YAW_C = Math.cos(DESK_YAW);
+const YAW_S = Math.sin(DESK_YAW);
+
+export function deskLocalToWorld(deskX, deskZ, lx, lz) {
+  return {
+    x: deskX + lx * YAW_C + lz * YAW_S,
+    z: deskZ - lx * YAW_S + lz * YAW_C,
+  };
+}
 
 // Shared materials
 const wood = new THREE.MeshStandardMaterial({ color: 0xc98f52, roughness: 0.7, metalness: 0.03 });
@@ -93,6 +121,23 @@ const notebookPalette = [0xd65b4a, 0x3d7f78, 0xe0b955, 0x466b9e, 0x7c5c9e].map(
   (color) => new THREE.MeshStandardMaterial({ color, roughness: 0.72, metalness: 0 }),
 );
 const stickyMat = new THREE.MeshStandardMaterial({ color: 0xf7e36b, roughness: 0.85, metalness: 0 });
+const corkMat = new THREE.MeshStandardMaterial({ color: 0xc4a574, roughness: 0.92, metalness: 0 });
+const aluminum = new THREE.MeshStandardMaterial({ color: 0xc5ccd3, roughness: 0.32, metalness: 0.72 });
+const ceilingMat = new THREE.MeshStandardMaterial({ color: 0xf6f1e8, roughness: 0.96, metalness: 0 });
+const ceilingPanel = new THREE.MeshStandardMaterial({
+  color: 0xfff6e4,
+  emissive: 0xffe2b0,
+  emissiveIntensity: 0.55,
+  roughness: 0.4,
+  metalness: 0,
+});
+const doorMat = new THREE.MeshStandardMaterial({ color: 0x8a5a34, roughness: 0.62, metalness: 0.04 });
+const cubicleFabrics = [0x6d8f86, 0x8a8174, 0x6e7f96, 0x9a7464, 0x7d8a6a].map(
+  (color) => new THREE.MeshStandardMaterial({ color, roughness: 0.9, metalness: 0 }),
+);
+const stickyPalette = [0xf7e36b, 0xffb6a3, 0x9ee6c5, 0xb7d8ff, 0xd7c2ff].map(
+  (color) => new THREE.MeshStandardMaterial({ color, roughness: 0.82, metalness: 0 }),
+);
 
 const legGeo = new THREE.CylinderGeometry(0.032, 0.038, 0.74, 8);
 const footGeo = new THREE.CylinderGeometry(0.22, 0.24, 0.045, 12);
@@ -167,7 +212,7 @@ function makeWoodFloorTexture() {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(3.2, 2.4);
+  tex.repeat.set(3.8, 2.8);
   tex.anisotropy = 4;
   return tex;
 }
@@ -358,7 +403,7 @@ function makeWhiteboardTexture() {
   g.fillRect(32, 198, 212, 18);
   g.fillStyle = "#22303a";
   g.font = "bold 12px sans-serif";
-  g.fillText("v1.1 SHIP", 282, 211);
+  g.fillText("v1.3 SHIP", 282, 211);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -473,11 +518,51 @@ function buildNotebookStack(parent, x, z, colorIdx) {
   addMesh(parent, new THREE.BoxGeometry(0.065, 0.008, 0.065), stickyMat, x - 0.03, 0.814, z + 0.04, { shadow: false });
 }
 
+function buildCubicle(desk, index) {
+  const fabric = cubicleFabrics[index % cubicleFabrics.length];
+  const cap = index % 2 === 0 ? aluminum : woodLight;
+  const post = index % 2 === 0 ? aluminum : woodDark;
+  const depth = CUB_OPEN - CUB_BACK;
+  const midZ = (CUB_OPEN + CUB_BACK) / 2;
+  const sideX = CUB_HALF_W;
+
+  // Three acoustic panels: back + two sides. Local +Z stays open so bots
+  // can walk in and out without clipping a partition.
+  addMesh(desk, new THREE.BoxGeometry(CUB_HALF_W * 2 + CUB_T, CUB_H, CUB_T), fabric, 0, CUB_H / 2, CUB_BACK);
+  addMesh(desk, new THREE.BoxGeometry(CUB_T, CUB_H, depth), fabric, -sideX, CUB_H / 2, midZ);
+  addMesh(desk, new THREE.BoxGeometry(CUB_T, CUB_H, depth), fabric, sideX, CUB_H / 2, midZ);
+
+  // Top caps and corner posts
+  addMesh(desk, new THREE.BoxGeometry(CUB_HALF_W * 2 + 0.08, 0.045, 0.08), cap, 0, CUB_H + 0.02, CUB_BACK, { shadow: false });
+  addMesh(desk, new THREE.BoxGeometry(0.08, 0.045, depth + 0.04), cap, -sideX, CUB_H + 0.02, midZ, { shadow: false });
+  addMesh(desk, new THREE.BoxGeometry(0.08, 0.045, depth + 0.04), cap, sideX, CUB_H + 0.02, midZ, { shadow: false });
+  const postH = CUB_H + 0.08;
+  for (const [px, pz] of [[-sideX, CUB_BACK], [sideX, CUB_BACK], [-sideX, CUB_OPEN], [sideX, CUB_OPEN]]) {
+    addMesh(desk, new THREE.CylinderGeometry(0.028, 0.03, postH, 8), post, px, postH / 2, pz, { shadow: false });
+  }
+
+  // Cork pinboard + sticky notes on the interior back panel
+  addMesh(desk, new THREE.BoxGeometry(1.05, 0.62, 0.018), corkMat, 0.02, 0.78, CUB_BACK + 0.04, { shadow: false });
+  const notes = [
+    [-0.32, 0.92, 0],
+    [-0.08, 0.86, 1],
+    [0.18, 0.94, 2],
+    [0.36, 0.78, 3],
+    [-0.22, 0.64, 4],
+    [0.08, 0.6, (index + 1) % 5],
+  ];
+  for (const [nx, ny, ci] of notes) {
+    const note = addMesh(desk, new THREE.BoxGeometry(0.14, 0.14, 0.008), stickyPalette[ci % stickyPalette.length], nx, ny, CUB_BACK + 0.055, { shadow: false });
+    note.rotation.z = ((index + ci) % 5 - 2) * 0.04;
+  }
+}
+
 function buildDesk(parent, x, z, index) {
   const desk = new THREE.Group();
   desk.position.set(x, 0, z);
   desk.rotation.y = DESK_YAW;
   parent.add(desk);
+  buildCubicle(desk, index);
 
   // Desktop + dark steel/wood legs + modesty rail
   addMesh(desk, new THREE.BoxGeometry(1.36, 0.06, 0.74), wood, 0, 0.74, -0.16);
@@ -550,21 +635,25 @@ function buildDesk(parent, x, z, index) {
 
   const seat = new THREE.Vector3(0, 0, SEAT_Z);
   seat.applyAxisAngle(UP, DESK_YAW);
+  const entryLocal = deskLocalToWorld(x, z, 0, CUBICLE_ENTRY_Z);
   return {
     position: new THREE.Vector3(x, 0, z).add(seat),
     rotation: DESK_YAW,
     monitorScreenMesh: screen,
     monitorBackMesh: backGlow,
     monitorLight: screenLight,
+    desk: new THREE.Vector3(x, 0, z),
+    entry: new THREE.Vector3(entryLocal.x, 0, entryLocal.z),
+    index,
   };
 }
 
-function buildWindowWallX(parent, z, width, height, thickness, skyMat) {
-  // North wall running along X: left window, solid center wall (for whiteboard + slats), right window
-  const sillH = 0.74;
-  const headerH = 0.42;
+function buildWindowWallX(parent, z, width, height, thickness, skyMat, feature = true) {
+  // Wall running along X. `feature` keeps a solid center bay (whiteboard / door).
+  const sillH = 0.78;
+  const openingTop = Math.min(height - 1.42, 3.46);
+  const headerH = height - openingTop;
   const openingBottom = sillH;
-  const openingTop = height - headerH;
   const sideH = openingTop - openingBottom;
   const sideY = openingBottom + sideH / 2;
 
@@ -572,16 +661,18 @@ function buildWindowWallX(parent, z, width, height, thickness, skyMat) {
   addMesh(parent, new THREE.BoxGeometry(width, sillH, thickness), wallMat, 0, sillH / 2, z);
   addMesh(parent, new THREE.BoxGeometry(width, headerH, thickness), wallMat, 0, height - headerH / 2, z);
   // Top cap molding
-  addMesh(parent, new THREE.BoxGeometry(width + 0.06, 0.07, thickness + 0.06), trimMat, 0, height + 0.035, z, { shadow: false });
+  addMesh(parent, new THREE.BoxGeometry(width + 0.06, 0.08, thickness + 0.06), trimMat, 0, height + 0.04, z, { shadow: false });
 
-  // Solid piers: left edge, wide center feature section (x from -2.1 to +2.1), right edge
-  addMesh(parent, new THREE.BoxGeometry(1.1, sideH, thickness), wallMat, -width / 2 + 0.55, sideY, z);
-  addMesh(parent, new THREE.BoxGeometry(4.2, sideH, thickness), wallMat, 0, sideY, z);
-  addMesh(parent, new THREE.BoxGeometry(1.1, sideH, thickness), wallMat, width / 2 - 0.55, sideY, z);
+  // Solid piers: left edge, optional center feature, right edge
+  const pierW = 1.25;
+  const centerW = feature ? 4.4 : 1.15;
+  addMesh(parent, new THREE.BoxGeometry(pierW, sideH, thickness), wallMat, -width / 2 + pierW / 2, sideY, z);
+  addMesh(parent, new THREE.BoxGeometry(centerW, sideH, thickness), wallMat, 0, sideY, z);
+  addMesh(parent, new THREE.BoxGeometry(pierW, sideH, thickness), wallMat, width / 2 - pierW / 2, sideY, z);
 
-  // Two sunlit windows flanking the center whiteboard wall
-  const winCenters = [-4.2, 4.2];
-  const winW = 4.2;
+  // Two sunlit windows flanking the center bay
+  const winW = (width - pierW * 2 - centerW) / 2 - 0.08;
+  const winCenters = [-(centerW / 2 + winW / 2 + 0.04), centerW / 2 + winW / 2 + 0.04];
   const glassH = sideH - 0.14;
   for (const wx of winCenters) {
     // Painted outdoor sky/horizon pane
@@ -599,26 +690,28 @@ function buildWindowWallX(parent, z, width, height, thickness, skyMat) {
     }
   }
 
-  // Acoustic wood slat accent behind/beside the center whiteboard
-  for (let sx = -1.92; sx <= -1.28; sx += 0.11) {
-    addMesh(parent, new THREE.BoxGeometry(0.055, height - 0.16, 0.045), slatWood, sx, height / 2, z + thickness / 2 + 0.02, { shadow: false });
+  // Acoustic wood slat accent beside the center feature bay
+  if (feature) {
+    for (let sx = -1.92; sx <= -1.28; sx += 0.11) {
+      addMesh(parent, new THREE.BoxGeometry(0.055, Math.min(height - 0.4, 3.4), 0.045), slatWood, sx, Math.min(height - 0.4, 3.4) / 2, z + thickness / 2 + 0.02, { shadow: false });
+    }
   }
 }
 
 function buildWindowWallZ(parent, x, height, depth, thickness, skyMat) {
-  const sillH = 0.74;
-  const headerH = 0.42;
+  const sillH = 0.78;
+  const openingTop = Math.min(height - 1.42, 3.46);
+  const headerH = height - openingTop;
   const openingBottom = sillH;
-  const openingTop = height - headerH;
   const sideH = openingTop - openingBottom;
   const sideY = openingBottom + sideH / 2;
 
   addMesh(parent, new THREE.BoxGeometry(thickness, sillH, depth), wallMat, x, sillH / 2, 0);
   addMesh(parent, new THREE.BoxGeometry(thickness, headerH, depth), wallMat, x, height - headerH / 2, 0);
-  addMesh(parent, new THREE.BoxGeometry(thickness + 0.06, 0.07, depth + 0.06), trimMat, x, height + 0.035, 0, { shadow: false });
+  addMesh(parent, new THREE.BoxGeometry(thickness + 0.06, 0.08, depth + 0.06), trimMat, x, height + 0.04, 0, { shadow: false });
 
   // Solid front/back piers with a large panoramic window in the middle
-  const pierD = 2.15;
+  const pierD = 2.35;
   addMesh(parent, new THREE.BoxGeometry(thickness, sideH, pierD), wallMat, x, sideY, -depth / 2 + pierD / 2);
   addMesh(parent, new THREE.BoxGeometry(thickness, sideH, pierD), wallMat, x, sideY, depth / 2 - pierD / 2);
 
@@ -639,7 +732,7 @@ function buildWallDecor(parent) {
   // 1. Framed whiteboard on center north wall
   const wbMat = new THREE.MeshStandardMaterial({ map: makeWhiteboardTexture(), roughness: 0.4, metalness: 0.02 });
   const wb = new THREE.Group();
-  wb.position.set(0.35, 1.56, -5.39);
+  wb.position.set(0.35, 1.62, -6.28);
   parent.add(wb);
   addMesh(wb, new THREE.BoxGeometry(2.38, 1.24, 0.04), frameDark, 0, 0, 0, { shadow: false });
   addMesh(wb, new THREE.PlaneGeometry(2.26, 1.12), wbMat, 0, 0, 0.025, { shadow: false });
@@ -660,7 +753,7 @@ function buildWallDecor(parent) {
 
   // 2. Round analog wall clock on north wall (left of center whiteboard, over slats)
   const clockGroup = new THREE.Group();
-  clockGroup.position.set(-1.58, 2.02, -5.37);
+  clockGroup.position.set(-1.58, 2.12, -6.26);
   parent.add(clockGroup);
   addMesh(clockGroup, new THREE.CylinderGeometry(0.28, 0.28, 0.05, 24), frameDark, 0, 0, 0, { shadow: false }).rotation.x = Math.PI / 2;
   const dial = addMesh(
@@ -687,14 +780,14 @@ function buildWallDecor(parent) {
   const poster0 = new THREE.MeshStandardMaterial({ map: makePosterTexture(0), roughness: 0.6 });
   const poster1 = new THREE.MeshStandardMaterial({ map: makePosterTexture(1), roughness: 0.55 });
   const p1 = new THREE.Group();
-  p1.position.set(-7.25, 1.72, -4.45);
+  p1.position.set(-8.42, 1.78, -4.55);
   p1.rotation.y = Math.PI / 2;
   parent.add(p1);
   addMesh(p1, new THREE.BoxGeometry(0.76, 0.96, 0.04), woodDark, 0, 0, 0, { shadow: false });
   addMesh(p1, new THREE.PlaneGeometry(0.66, 0.84), poster1, 0, 0, 0.024, { shadow: false });
 
   const p2 = new THREE.Group();
-  p2.position.set(-7.25, 1.72, 3.85);
+  p2.position.set(-8.42, 1.78, 3.95);
   p2.rotation.y = Math.PI / 2;
   parent.add(p2);
   addMesh(p2, new THREE.BoxGeometry(0.76, 0.96, 0.04), woodDark, 0, 0, 0, { shadow: false });
@@ -702,7 +795,7 @@ function buildWallDecor(parent) {
 
   // 4. Floating wooden wall shelf on north-east pier
   const shelf = new THREE.Group();
-  shelf.position.set(6.78, 1.76, -5.34);
+  shelf.position.set(7.55, 1.82, -6.22);
   parent.add(shelf);
   addMesh(shelf, new THREE.BoxGeometry(0.86, 0.05, 0.22), wood, 0, 0, 0, { shadow: false });
   addMesh(shelf, new THREE.BoxGeometry(0.08, 0.2, 0.14), notebookPalette[0], -0.26, 0.125, 0, { shadow: false });
@@ -902,11 +995,72 @@ function buildLamp(parent, x, z) {
   const g = new THREE.Group();
   g.position.set(x, 0, z);
   parent.add(g);
-  addMesh(g, new THREE.CylinderGeometry(0.018, 0.018, 0.85, 8), frameDark, 0, 2.55, 0, { shadow: false });
-  addMesh(g, new THREE.CylinderGeometry(0.34, 0.22, 0.19, 14), lampShade, 0, 2.08, 0, { shadow: false });
-  const bulb = new THREE.PointLight(0xffcb92, 16, 9, 2);
-  bulb.position.set(0, 1.98, 0);
+  const ceiling = ROOM.ceilingY - 0.04;
+  const shadeY = 2.18;
+  const rodH = Math.max(0.4, ceiling - shadeY);
+  addMesh(g, new THREE.CylinderGeometry(0.018, 0.018, rodH, 8), frameDark, 0, shadeY + rodH / 2, 0, { shadow: false });
+  addMesh(g, new THREE.CylinderGeometry(0.34, 0.22, 0.19, 14), lampShade, 0, shadeY, 0, { shadow: false });
+  const bulb = new THREE.PointLight(0xffcb92, 14, 10, 2);
+  bulb.position.set(0, shadeY - 0.1, 0);
   g.add(bulb);
+}
+
+function buildCeiling(parent) {
+  const w = ROOM.maxX - ROOM.minX;
+  const d = ROOM.maxZ - ROOM.minZ;
+  const cx = (ROOM.minX + ROOM.maxX) / 2;
+  const cz = (ROOM.minZ + ROOM.maxZ) / 2;
+  const y = ROOM.ceilingY;
+  const slab = addMesh(parent, new THREE.BoxGeometry(w + 0.2, 0.12, d + 0.2), ceilingMat, cx, y + 0.06, cz, { shadow: false });
+  slab.receiveShadow = true;
+  slab.castShadow = false;
+
+  // Recessed warm light panels so the interior reads as a finished ceiling.
+  const panels = [
+    [-4.2, -3.2], [0, -3.2], [4.2, -3.2],
+    [-4.2, 1.4], [0, 1.4], [4.2, 1.4],
+  ];
+  for (const [px, pz] of panels) {
+    addMesh(parent, new THREE.BoxGeometry(1.55, 0.04, 0.72), ceilingPanel, px, y - 0.03, pz, { shadow: false });
+    const light = new THREE.PointLight(0xffe6c4, 6.5, 9, 2);
+    light.position.set(px, y - 0.28, pz);
+    parent.add(light);
+  }
+
+  // Simple coffered trim along the ceiling edge
+  addMesh(parent, new THREE.BoxGeometry(w - 0.2, 0.06, 0.08), trimMat, cx, y - 0.08, ROOM.minZ + 0.28, { shadow: false });
+  addMesh(parent, new THREE.BoxGeometry(w - 0.2, 0.06, 0.08), trimMat, cx, y - 0.08, ROOM.maxZ - 0.28, { shadow: false });
+  addMesh(parent, new THREE.BoxGeometry(0.08, 0.06, d - 0.2), trimMat, ROOM.minX + 0.28, y - 0.08, cz, { shadow: false });
+  addMesh(parent, new THREE.BoxGeometry(0.08, 0.06, d - 0.2), trimMat, ROOM.maxX - 0.28, y - 0.08, cz, { shadow: false });
+}
+
+function buildSouthDoor(parent) {
+  const g = new THREE.Group();
+  g.position.set(0, 0, ROOM.maxZ - 0.2);
+  parent.add(g);
+  addMesh(g, new THREE.BoxGeometry(1.15, 2.35, 0.08), doorMat, 0, 1.18, 0);
+  addMesh(g, new THREE.BoxGeometry(1.28, 0.08, 0.1), woodLight, 0, 2.4, 0, { shadow: false });
+  addMesh(g, new THREE.BoxGeometry(0.08, 2.42, 0.1), woodLight, -0.62, 1.21, 0, { shadow: false });
+  addMesh(g, new THREE.BoxGeometry(0.08, 2.42, 0.1), woodLight, 0.62, 1.21, 0, { shadow: false });
+  addMesh(g, new THREE.SphereGeometry(0.045, 10, 8), brass, 0.42, 1.12, -0.06, { shadow: false });
+}
+
+function buildEastDecor(parent) {
+  const poster0 = new THREE.MeshStandardMaterial({ map: makePosterTexture(0), roughness: 0.6 });
+  const poster1 = new THREE.MeshStandardMaterial({ map: makePosterTexture(1), roughness: 0.55 });
+  const p1 = new THREE.Group();
+  p1.position.set(8.42, 1.78, -4.4);
+  p1.rotation.y = -Math.PI / 2;
+  parent.add(p1);
+  addMesh(p1, new THREE.BoxGeometry(0.76, 0.96, 0.04), woodDark, 0, 0, 0, { shadow: false });
+  addMesh(p1, new THREE.PlaneGeometry(0.66, 0.84), poster0, 0, 0, 0.024, { shadow: false });
+
+  const p2 = new THREE.Group();
+  p2.position.set(8.42, 1.78, 3.7);
+  p2.rotation.y = -Math.PI / 2;
+  parent.add(p2);
+  addMesh(p2, new THREE.BoxGeometry(0.76, 0.96, 0.04), woodDark, 0, 0, 0, { shadow: false });
+  addMesh(p2, new THREE.PlaneGeometry(0.66, 0.84), poster1, 0, 0, 0.024, { shadow: false });
 }
 
 function buildSteam(parent, anchor) {
@@ -977,10 +1131,9 @@ function addLights(scene) {
  * root when the bot sits on furniture, and yaw follows the desk convention
  * (the bot's face points along root local -Z).
  *
- * Layout notes (world units): desk + chair footprints occupy roughly
- * z in [-3.18, -1.49] (back row) and [0.42, 2.11] (front row), x in [-5.46, 5.39].
- * The open lanes are the back lane (z ~ -4), the middle aisle (z ~ -0.5),
- * the front lane (z ~ 3), and the west (x ~ -5.95) / east (x ~ 5.9) strips.
+ * v1.3 lanes sit outside the cubicle footprints: back lane z ~ -4.7,
+ * middle aisle z ~ -0.2, front lane z ~ 4.35, west strip x ~ -7.2,
+ * east strip x ~ 7.2.
  */
 const FACE_PX = Math.PI / 2; // face +X
 const FACE_NX = -Math.PI / 2; // face -X
@@ -988,57 +1141,135 @@ const FACE_NZ = 0; // face -Z
 const FACE_PZ = Math.PI; // face +Z
 
 export const HANGOUT_SPOTS = [
-  // Loveseat at (6.77, 1.55), faces -X. Cushion top y = 0.40.
-  { id: "couch-a", kind: "couch", label: "on the couch", x: 6.6, y: 0.1, z: 1.19, yaw: FACE_NX - 0.3 },
-  { id: "couch-b", kind: "couch", label: "on the couch", x: 6.6, y: 0.1, z: 1.91, yaw: FACE_NX + 0.3 },
-  // Walnut coffee bar at x = -6.82 (espresso machine toward z = 0.44).
-  { id: "coffee-a", kind: "coffee", label: "getting coffee", x: -5.92, y: 0, z: 0.5, yaw: FACE_NX },
-  { id: "coffee-b", kind: "coffee", label: "coffee chat", x: -5.92, y: 0, z: -0.5, yaw: FACE_NX + 0.55 },
-  // Water cooler at (-6.78, 2.05).
-  { id: "cooler-a", kind: "cooler", label: "water cooler", x: -5.98, y: 0, z: 1.62, yaw: FACE_NX - 0.5 },
-  { id: "cooler-b", kind: "cooler", label: "water cooler", x: -5.98, y: 0, z: 2.62, yaw: FACE_NX + 0.55 },
-  // Sprint whiteboard at (0.35, -5.39) on the north wall.
-  { id: "whiteboard-a", kind: "whiteboard", label: "sprint board", x: -0.2, y: 0, z: -4.2, yaw: FACE_NZ + 0.12 },
-  { id: "whiteboard-b", kind: "whiteboard", label: "sprint board", x: 0.95, y: 0, z: -4.2, yaw: FACE_NZ - 0.12 },
-  // Bookcase at (5.45, -5.12) on the north wall.
-  { id: "bookcase-a", kind: "bookcase", label: "bookcase", x: 5.0, y: 0, z: -4.1, yaw: FACE_NZ - 0.35 },
-  { id: "bookcase-b", kind: "bookcase", label: "bookcase", x: 6.0, y: 0, z: -4.1, yaw: FACE_NZ + 0.3 },
-  // Lounge coffee table (5.87, 1.55) and round rug.
-  { id: "lounge-a", kind: "lounge", label: "chatting", x: 5.95, y: 0, z: 2.95, yaw: FACE_PZ + 0.35 },
-  { id: "lounge-b", kind: "lounge", label: "chatting", x: 6.0, y: 0, z: 0.05, yaw: FACE_PZ - 0.6 },
+  // Loveseat on the east wall, faces -X. Cushion top y = 0.40.
+  // Spots sit east of the front-right cubicle so bots never stand in a partition.
+  { id: "couch-a", kind: "couch", label: "on the couch", x: 6.85, y: 0.1, z: 1.05, yaw: FACE_NX - 0.3 },
+  { id: "couch-b", kind: "couch", label: "on the couch", x: 6.85, y: 0.1, z: 1.75, yaw: FACE_NX + 0.3 },
+  // Walnut coffee bar on the west wall.
+  { id: "coffee-a", kind: "coffee", label: "getting coffee", x: -6.7, y: 0, z: 0.2, yaw: FACE_NX },
+  { id: "coffee-b", kind: "coffee", label: "coffee chat", x: -6.65, y: 0, z: -0.75, yaw: FACE_NX + 0.55 },
+  // Water cooler on the west wall, west of the front-left cubicle.
+  { id: "cooler-a", kind: "cooler", label: "water cooler", x: -6.75, y: 0, z: 2.3, yaw: FACE_NX - 0.5 },
+  { id: "cooler-b", kind: "cooler", label: "water cooler", x: -6.75, y: 0, z: 3.15, yaw: FACE_NX + 0.55 },
+  // Sprint whiteboard on the north wall.
+  { id: "whiteboard-a", kind: "whiteboard", label: "sprint board", x: -0.2, y: 0, z: -4.85, yaw: FACE_NZ + 0.12 },
+  { id: "whiteboard-b", kind: "whiteboard", label: "sprint board", x: 0.95, y: 0, z: -4.85, yaw: FACE_NZ - 0.12 },
+  // Bookcase on the north-east wall.
+  { id: "bookcase-a", kind: "bookcase", label: "bookcase", x: 5.85, y: 0, z: -4.85, yaw: FACE_NZ - 0.35 },
+  { id: "bookcase-b", kind: "bookcase", label: "bookcase", x: 6.85, y: 0, z: -4.85, yaw: FACE_NZ + 0.3 },
+  // Lounge coffee table and round rug, south of the front-right cubicle.
+  { id: "lounge-a", kind: "lounge", label: "chatting", x: 6.7, y: 0, z: 3.45, yaw: FACE_PZ + 0.35 },
+  { id: "lounge-b", kind: "lounge", label: "chatting", x: 6.85, y: 0, z: -0.25, yaw: FACE_PZ - 0.6 },
 ];
+
+function buildNav(slots) {
+  const nodes = {
+    wb1: [-7.2, -4.7],
+    wb2: [-5.2, -4.7],
+    wb3: [-2.5, -4.7],
+    wb4: [0.3, -4.7],
+    wb5: [3.0, -4.7],
+    wb6: [5.6, -4.7],
+    wb7: [7.2, -4.7],
+    wm1: [-7.2, -0.22],
+    wm2: [-3.6, -0.22],
+    wm3: [0, -0.22],
+    wm4: [3.6, -0.22],
+    wm5: [7.2, -0.22],
+    wf1: [-7.2, 4.35],
+    wf2: [-3.6, 4.35],
+    wf3: [0, 4.35],
+    wf4: [3.6, 4.35],
+    wf5: [7.2, 4.35],
+  };
+  const edges = [
+    ["wb1", "wb2"], ["wb2", "wb3"], ["wb3", "wb4"], ["wb4", "wb5"], ["wb5", "wb6"], ["wb6", "wb7"],
+    ["wm1", "wm2"], ["wm2", "wm3"], ["wm3", "wm4"], ["wm4", "wm5"],
+    ["wf1", "wf2"], ["wf2", "wf3"], ["wf3", "wf4"], ["wf4", "wf5"],
+    ["wb1", "wm1"], ["wm1", "wf1"],
+    ["wb7", "wm5"], ["wm5", "wf5"],
+  ];
+  slots.forEach((slot, i) => {
+    const id = `e${i}`;
+    nodes[id] = [slot.entry.x, slot.entry.z];
+    if (i < 5) {
+      // Back-row entries sit just north of the cubicle opening; join the back lane.
+      const lane = i === 0 ? "wb2" : i === 1 ? "wb2" : i === 2 ? "wb3" : i === 3 ? "wb5" : "wb6";
+      edges.push([id, lane]);
+      edges.push([id, i < 3 ? "wb3" : "wb5"]);
+    } else {
+      // Front-row entries open onto the middle aisle.
+      const lane = i === 5 ? "wm1" : i === 6 ? "wm2" : i === 7 ? "wm3" : i === 8 ? "wm4" : "wm5";
+      edges.push([id, lane]);
+      edges.push([id, i < 8 ? "wm2" : "wm4"]);
+    }
+  });
+  // Hangout anchors sit on the open floor beside furniture, then join the
+  // nearest lane with a straight segment that stays clear of cubicle walls.
+  nodes["couch-a"] = [6.85, 1.05];
+  nodes["couch-b"] = [6.85, 1.75];
+  nodes["coffee-a"] = [-6.7, 0.2];
+  nodes["coffee-b"] = [-6.65, -0.75];
+  nodes["cooler-a"] = [-6.75, 2.3];
+  nodes["cooler-b"] = [-6.75, 3.15];
+  nodes["lounge-a"] = [6.7, 3.45];
+  nodes["lounge-b"] = [6.85, -0.25];
+  edges.push(
+    ["couch-a", "wm5"], ["couch-a", "wf5"],
+    ["couch-b", "wm5"], ["couch-b", "wf5"],
+    ["coffee-a", "wm1"],
+    ["coffee-b", "wm1"], ["coffee-b", "wb1"],
+    ["cooler-a", "wm1"], ["cooler-a", "wf1"],
+    ["cooler-b", "wf1"],
+    ["lounge-a", "wf5"], ["lounge-a", "wf4"],
+    ["lounge-b", "wm5"],
+  );
+  const spotLinks = {
+    "couch-a": ["couch-a"],
+    "couch-b": ["couch-b"],
+    "coffee-a": ["coffee-a"],
+    "coffee-b": ["coffee-b"],
+    "cooler-a": ["cooler-a"],
+    "cooler-b": ["cooler-b"],
+    "whiteboard-a": ["wb3", "wb4"],
+    "whiteboard-b": ["wb3", "wb4"],
+    "bookcase-a": ["wb6", "wb7"],
+    "bookcase-b": ["wb6", "wb7"],
+    "lounge-a": ["lounge-a"],
+    "lounge-b": ["lounge-b"],
+  };
+  return { nodes, edges, spotLinks };
+}
 
 /**
  * @param {THREE.Scene} scene
  * @returns {{ position: THREE.Vector3, rotation: number, monitorScreenMesh: THREE.Mesh }[]}
  */
 export function createOffice(scene) {
-  // Warm, rich dark studio backdrop so the cutaway office reads as a diorama
-  // instead of floating in a pale empty void.
+  // Interior ceiling view: the backdrop matches the ceiling so any stray
+  // pixel still reads as inside the room rather than a dark exterior void.
   scene.background = new THREE.Color(STUDIO_BG);
-  scene.fog = new THREE.Fog(STUDIO_BG, 34, 70);
+  scene.fog = null;
 
   const room = new THREE.Group();
   room.name = "office";
   scene.add(room);
 
-  // Warm hardwood plank floor
+  const roomW = ROOM.maxX - ROOM.minX;
+  const roomD = ROOM.maxZ - ROOM.minZ;
+  const roomCX = (ROOM.minX + ROOM.maxX) / 2;
+  const roomCZ = (ROOM.minZ + ROOM.maxZ) / 2;
+  const wallH = ROOM.wallH;
+  const thick = ROOM.thickness;
+
+  // Warm hardwood plank floor running wall-to-wall
   const floorMat = new THREE.MeshStandardMaterial({
     map: makeWoodFloorTexture(),
     roughness: 0.62,
     metalness: 0.04,
   });
-  const floor = addMesh(room, new THREE.BoxGeometry(15.0, 0.16, 10.8), floorMat, 0, -0.08, -0.25);
+  const floor = addMesh(room, new THREE.BoxGeometry(roomW, 0.16, roomD), floorMat, roomCX, -0.08, roomCZ);
   floor.castShadow = false;
-  // Crisp floor slab edge trim
-  addMesh(room, new THREE.BoxGeometry(15.08, 0.18, 0.08), woodDark, 0, -0.08, 5.17, { shadow: false });
-  addMesh(room, new THREE.BoxGeometry(0.08, 0.18, 10.88), woodDark, 7.52, -0.08, -0.25, { shadow: false });
-
-  // Architectural diorama base: a dark walnut plinth hugging the floor slab
-  // (flush with the wall backs) with a thin brass inlay line.
-  const plinthMat = new THREE.MeshStandardMaterial({ color: 0x3a271a, roughness: 0.62, metalness: 0.06 });
-  addMesh(room, new THREE.BoxGeometry(15.36, 0.34, 11.16), plinthMat, 0, -0.33, -0.25, { shadow: false });
-  addMesh(room, new THREE.BoxGeometry(15.4, 0.025, 11.2), brass, 0, -0.2, -0.25, { shadow: false });
 
   // Sunlit sky-and-horizon window material
   const skyMat = new THREE.MeshStandardMaterial({
@@ -1050,31 +1281,52 @@ export function createOffice(scene) {
     metalness: 0,
   });
 
-  // North (-Z) and west (-X) cutaway walls
+  // All four full interior walls
+  const northZ = ROOM.minZ + thick / 2;
+  const southZ = ROOM.maxZ - thick / 2;
+  const westX = ROOM.minX + thick / 2;
+  const eastX = ROOM.maxX - thick / 2;
+
   const north = new THREE.Group();
-  north.position.set(0, 0, -5.58);
+  north.position.set(roomCX, 0, northZ);
   room.add(north);
-  buildWindowWallX(north, 0, 15.0, 2.86, 0.16, skyMat);
+  buildWindowWallX(north, 0, roomW, wallH, thick, skyMat, true);
+
+  const south = new THREE.Group();
+  south.position.set(roomCX, 0, southZ);
+  room.add(south);
+  buildWindowWallX(south, 0, roomW, wallH, thick, skyMat, true);
 
   const west = new THREE.Group();
-  west.position.set(-7.42, 0, -0.25);
+  west.position.set(westX, 0, roomCZ);
   room.add(west);
-  buildWindowWallZ(west, 0, 2.86, 10.8, 0.16, skyMat);
+  buildWindowWallZ(west, 0, wallH, roomD, thick, skyMat);
 
-  // Baseboards
-  addMesh(room, new THREE.BoxGeometry(15.0, 0.11, 0.06), trimMat, 0, 0.055, -5.47, { shadow: false });
-  addMesh(room, new THREE.BoxGeometry(0.06, 0.11, 10.65), trimMat, -7.31, 0.055, -0.25, { shadow: false });
+  const east = new THREE.Group();
+  east.position.set(eastX, 0, roomCZ);
+  room.add(east);
+  buildWindowWallZ(east, 0, wallH, roomD, thick, skyMat);
 
-  // Woven patterned central rug
+  // Baseboards on all four walls
+  addMesh(room, new THREE.BoxGeometry(roomW - 0.2, 0.11, 0.06), trimMat, roomCX, 0.055, ROOM.minZ + thick + 0.02, { shadow: false });
+  addMesh(room, new THREE.BoxGeometry(roomW - 0.2, 0.11, 0.06), trimMat, roomCX, 0.055, ROOM.maxZ - thick - 0.02, { shadow: false });
+  addMesh(room, new THREE.BoxGeometry(0.06, 0.11, roomD - 0.2), trimMat, ROOM.minX + thick + 0.02, 0.055, roomCZ, { shadow: false });
+  addMesh(room, new THREE.BoxGeometry(0.06, 0.11, roomD - 0.2), trimMat, ROOM.maxX - thick - 0.02, 0.055, roomCZ, { shadow: false });
+
+  buildCeiling(room);
+  buildSouthDoor(room);
+  buildEastDecor(room);
+
+  // Carpet runs nearly wall-to-wall, with a narrow hardwood border at the baseboards.
   const rugMat = new THREE.MeshStandardMaterial({
     map: makeRugTexture(),
     roughness: 0.94,
     metalness: 0,
   });
-  const rug = addMesh(room, new THREE.BoxGeometry(11.3, 0.02, 6.6), rugMat, -0.1, 0.012, -0.45, { shadow: false });
+  const rug = addMesh(room, new THREE.BoxGeometry(roomW - 1.15, 0.02, roomD - 1.15), rugMat, roomCX, 0.012, roomCZ, { shadow: false });
   rug.receiveShadow = true;
 
-  // 10 front-facing workstations
+  // 10 cubicle workstations
   const slots = [];
   let idx = 0;
   for (const z of ROW_Z) {
@@ -1087,22 +1339,22 @@ export function createOffice(scene) {
   const clockHands = buildWallDecor(room);
 
   // Perimeter office zones
-  const serverLeds = buildServerRack(room, -6.55, -4.65);
-  const steamAnchor = buildCoffeeBar(room, -6.82, 0.1);
+  const serverLeds = buildServerRack(room, -7.55, -5.35);
+  const steamAnchor = buildCoffeeBar(room, -7.85, -0.15);
   const steam = buildSteam(room, steamAnchor);
-  buildCooler(room, -6.78, 2.05);
-  buildBookshelf(room, 5.45, -5.12);
-  buildLoungeNook(room, 6.45, 1.55);
+  buildCooler(room, -7.75, 2.55);
+  buildBookshelf(room, 6.35, -5.95);
+  buildLoungeNook(room, 7.35, 1.4);
 
   // Varied lush corner plants
-  buildLushPlant(room, -6.55, 4.15, 1.1, false);
-  buildLushPlant(room, 6.55, 4.25, 0.95, true);
-  buildLushPlant(room, 6.65, -4.72, 1.0, false);
-  buildLushPlant(room, -5.35, -4.95, 0.78, true);
+  buildLushPlant(room, -7.55, 4.85, 1.1, false);
+  buildLushPlant(room, 7.55, 4.9, 0.95, true);
+  buildLushPlant(room, 7.6, -5.45, 1.0, false);
+  buildLushPlant(room, -7.45, -5.5, 0.78, true);
 
-  // Overhead warm pendant lamps
-  buildLamp(room, -2.3, -0.45);
-  buildLamp(room, 2.3, -0.45);
+  // Overhead warm pendant lamps in the middle aisle
+  buildLamp(room, -2.6, -0.22);
+  buildLamp(room, 2.6, -0.22);
 
   addLights(scene);
 
@@ -1118,6 +1370,8 @@ export function createOffice(scene) {
   };
 
   slots.hangoutSpots = HANGOUT_SPOTS.map((spot) => ({ ...spot }));
+  slots.nav = buildNav(slots);
+  slots.room = ROOM;
 
   return slots;
 }
