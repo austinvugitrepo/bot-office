@@ -1,7 +1,7 @@
 import * as THREE from "three";
 
 /**
- * Lively state-driven bot life (v1.3).
+ * Lively state-driven bot life (v1.4).
  *
  *  - status === "working": seated at its own desk, facing the monitor.
  *  - otherwise (idle / away): hangs out at one of the office hangout spots
@@ -9,8 +9,9 @@ import * as THREE from "three";
  *    dwelling 9-18 s, then hop-strolls to another free spot.
  *
  * Spots are reserved the moment a bot picks one and released when it leaves,
- * so two bots never share a spot. Paths follow open lanes around cubicle
- * partitions and enter / leave each desk through that cubicle's open side.
+ * so two bots never share a spot. Paths follow the enlarged open lanes
+ * around the axis-aligned cubicle rows and the new perimeter furniture,
+ * and enter / leave each desk through that cubicle's open side.
  *
  * Non-working bots are placed at their spots immediately on first load so
  * the very first frame already shows a lively office.

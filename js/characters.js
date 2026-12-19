@@ -23,7 +23,7 @@ const HOVER_Y = 1.18;
 const HOVER_Z = -0.04;
 const SHADOW_Y = 0.535;
 const NAME_Y = 1.72;
-const BUBBLE_Y = 2.28;
+const BUBBLE_Y = 2.92;
 const AVATAR_RETRY_MS = 15000;
 
 // Upright pill eyes, mirrored across x = 0 on the front (+Z) face.
@@ -995,7 +995,8 @@ export function createCharacter(bot, slot, audience) {
 
   // Tags ride the hover so they bob with the bot. Gaze is level, so the
   // label group stays upright. Local Y is seat height minus HOVER_Y:
-  // the name sits at 1.72 and the bubble at 2.28 plus a per-bot stagger.
+  // the name sits at 1.72 and the bubble at 2.92 plus a per-bot stagger,
+  // high enough that a multi-line working bubble clears the name tag.
   const labels = new THREE.Group();
   labels.rotation.x = 0;
   hover.add(labels);

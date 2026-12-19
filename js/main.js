@@ -41,7 +41,7 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(72, 1, 0.08, 80);
+const camera = new THREE.PerspectiveCamera(72, 1, 0.08, 140);
 
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
@@ -50,7 +50,7 @@ controls.dampingFactor = 0.08;
 controls.minPolarAngle = 0.18;
 controls.maxPolarAngle = 1.08;
 controls.minDistance = 3.1;
-controls.maxDistance = 12.2;
+controls.maxDistance = 18.6;
 controls.screenSpacePanning = false;
 controls.zoomSpeed = 0.85;
 controls.rotateSpeed = 0.75;

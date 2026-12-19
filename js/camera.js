@@ -275,7 +275,7 @@ export function applyFrame(camera, controls, solution) {
 }
 
 /* -------------------------------------------------------------------------
- * v1.3: true interior ceiling view.
+ * v1.4: true interior ceiling view of the enlarged room.
  *
  * The camera sits inside the enclosed room near ceiling height and looks
  * down. Zoom-out is capped so the camera stays inside the walls. Desktop
@@ -287,21 +287,21 @@ export const HOME_DIRECTION = HOME_DIR.clone();
 // Interior camera volume: inset from the four walls, floor, and ceiling
 // so the near plane never clips through a wall and reveals the exterior.
 export const INTERIOR_CAM = {
-  minX: -7.55,
-  maxX: 7.55,
+  minX: -10.85,
+  maxX: 10.85,
   minY: 1.55,
-  maxY: 6.92,
-  minZ: -5.45,
-  maxZ: 5.25,
+  maxY: 8.16,
+  minZ: -7.95,
+  maxZ: 7.95,
 };
 
 export const INTERIOR_TARGET = {
-  minX: -6.1,
-  maxX: 6.1,
+  minX: -9.2,
+  maxX: 9.2,
   minY: 0.35,
-  maxY: 1.85,
-  minZ: -4.7,
-  maxZ: 4.15,
+  maxY: 1.9,
+  minZ: -6.9,
+  maxZ: 6.7,
 };
 
 const OFFICE_DIR = new THREE.Vector3(0.28, 1.35, 1.05).normalize();
@@ -385,7 +385,7 @@ export function fitRoomDistance(viewport, direction) {
   void direction;
   // Interior view: zoom-out is limited by the enclosed camera volume,
   // not by fitting a diorama into the viewport.
-  return 12.2;
+  return 18.6;
 }
 
 /**
@@ -404,11 +404,11 @@ export function solveOfficeFrame(viewport, direction) {
   // fits beside the sidebar. Portrait mobile looks across from the east
   // ceiling so the room's long axis follows the tall screen.
   const lookTarget = narrow
-    ? new THREE.Vector3(0.1, 0.5, -0.6)
-    : new THREE.Vector3(-0.15, 0.4, -0.35);
+    ? new THREE.Vector3(0.15, 0.85, -0.7)
+    : new THREE.Vector3(-0.15, 1.45, -1.15);
   const position = narrow
-    ? new THREE.Vector3(-7.45, 6.85, 5.22)
-    : new THREE.Vector3(0.0, 6.9, 5.22);
+    ? new THREE.Vector3(-9.8, 8.1, 7.4)
+    : new THREE.Vector3(0.05, 7.62, 7.72);
 
   if (direction && direction.lengthSq() > 1e-8) {
     const dir = direction.clone().normalize();
