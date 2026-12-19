@@ -59,11 +59,12 @@ const GEAR_SVG = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="t
  * @param {{
  *   onFocus: (id: string) => void,
  *   onRecenter: () => void,
+ *   onStreetView: () => void,
  *   onStatusUrlChange: (url: string) => void,
  * }} handlers
  */
 export function createHud(handlers) {
-  const { onFocus, onRecenter, onStatusUrlChange } = handlers;
+  const { onFocus, onRecenter, onStreetView, onStatusUrlChange } = handlers;
   const root = document.createElement("aside");
   root.id = "hud";
   root.innerHTML = `
@@ -76,6 +77,7 @@ export function createHud(handlers) {
         <h1>Bot Office</h1>
         <div class="header-actions">
           <button type="button" id="hud-recenter">Recenter</button>
+          <button type="button" id="hud-street" aria-pressed="false">Street View</button>
           <button type="button" id="hud-gear" aria-expanded="false" aria-controls="hud-settings" aria-label="Settings">${GEAR_SVG}</button>
           <button type="button" id="hud-toggle" aria-expanded="true" aria-controls="hud-body">Hide</button>
         </div>
@@ -134,6 +136,14 @@ export function createHud(handlers) {
   toggle.addEventListener("click", toggleCollapsed);
   handle.addEventListener("click", toggleCollapsed);
   root.querySelector("#hud-recenter").addEventListener("click", () => onRecenter());
+  const streetBtn = root.querySelector("#hud-street");
+  streetBtn.addEventListener("click", () => onStreetView());
+
+  function setStreetView(on) {
+    streetBtn.setAttribute("aria-pressed", on ? "true" : "false");
+    streetBtn.textContent = on ? "Overhead" : "Street View";
+    streetBtn.classList.toggle("active", on);
+  }
 
   function setNote(text) {
     note.hidden = !text;
@@ -252,6 +262,7 @@ export function createHud(handlers) {
       bots = next.slice();
       render();
     },
+    setStreetView,
     setSource(meta) {
       const source = meta?.source;
       sourceEl.textContent = sourceLabel(source);

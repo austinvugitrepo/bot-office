@@ -10,11 +10,11 @@ import {
   applyProjection,
   officeProjectionFor,
   solveOfficeFrame,
+  solveStreetFrame,
   solveInteriorFocus,
   fitRoomDistance,
-  INTERIOR_CAM,
-  INTERIOR_TARGET,
 } from "./camera.js";
+import { ROOM } from "./office.js";
 import { createLife } from "./life.js";
 
 /**
@@ -36,21 +36,20 @@ const renderer = new THREE.WebGLRenderer({
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
+renderer.toneMappingExposure = 1.12;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(72, 1, 0.08, 140);
+const camera = new THREE.PerspectiveCamera(72, 1, 0.08, 420);
 
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
-// High-angle interior ceiling view: stay looking down into the room.
-controls.minPolarAngle = 0.18;
-controls.maxPolarAngle = 1.08;
-controls.minDistance = 3.1;
-controls.maxDistance = 18.6;
+controls.minPolarAngle = 0.08;
+controls.maxPolarAngle = 1.42;
+controls.minDistance = 2.4;
+controls.maxDistance = 96;
 controls.screenSpacePanning = false;
 controls.zoomSpeed = 0.85;
 controls.rotateSpeed = 0.75;
@@ -70,6 +69,8 @@ const occupied = new Array(slots.length).fill(null);
 const byId = new Map();
 
 let autoFrame = true;
+let streetView = false;
+let cameraTween = null;
 let expandedCover = 0.38;
 
 function orderSeats(deskSlots) {
@@ -151,9 +152,7 @@ function frameTo(_positions) {
 }
 
 function updateZoomLimit() {
-  // Keep the camera inside the enclosed room; zoom-out cannot push it
-  // through a wall or above the ceiling.
-  const fit = fitRoomDistance(viewportOpts());
+  const fit = streetView ? 22 : fitRoomDistance(viewportOpts());
   controls.maxDistance = Math.max(controls.minDistance + 0.6, fit);
 }
 
@@ -161,22 +160,57 @@ function clampAxis(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
-// Keep the orbit target and the camera itself inside the enclosed interior
-// so panning / orbiting cannot leave the room or clip through a wall.
+// Free camera: keep the target over the neighborhood and the camera above
+// the ground, without locking zoom inside the office.
 function clampTarget() {
   const t = controls.target;
-  const cx = clampAxis(t.x, INTERIOR_TARGET.minX, INTERIOR_TARGET.maxX);
-  const cy = clampAxis(t.y, INTERIOR_TARGET.minY, INTERIOR_TARGET.maxY);
-  const cz = clampAxis(t.z, INTERIOR_TARGET.minZ, INTERIOR_TARGET.maxZ);
-  if (cx !== t.x || cy !== t.y || cz !== t.z) {
-    camera.position.x += cx - t.x;
-    camera.position.y += cy - t.y;
-    camera.position.z += cz - t.z;
-    t.set(cx, cy, cz);
+  t.x = clampAxis(t.x, -48, 48);
+  t.z = clampAxis(t.z, -48, 48);
+  t.y = streetView ? clampAxis(t.y, 1.2, 3.8) : clampAxis(t.y, 0.2, 8);
+  camera.position.y = streetView
+    ? clampAxis(camera.position.y, 1.45, 2.05)
+    : Math.max(0.55, camera.position.y);
+}
+
+function cameraInsideOffice() {
+  const p = camera.position;
+  return p.x > ROOM.minX - 0.4 && p.x < ROOM.maxX + 0.4
+    && p.z > ROOM.minZ - 0.4 && p.z < ROOM.maxZ + 0.4
+    && p.y < ROOM.wallH + 1.4;
+}
+
+function updateCutaway() {
+  if (!slots.setCutaway) return;
+  if (streetView) {
+    slots.setCutaway(false);
+    return;
   }
-  camera.position.x = clampAxis(camera.position.x, INTERIOR_CAM.minX, INTERIOR_CAM.maxX);
-  camera.position.y = clampAxis(camera.position.y, INTERIOR_CAM.minY, INTERIOR_CAM.maxY);
-  camera.position.z = clampAxis(camera.position.z, INTERIOR_CAM.minZ, INTERIOR_CAM.maxZ);
+  const dist = camera.position.distanceTo(controls.target);
+  const closeOverhead = camera.position.y > 5.5 && dist < 28
+    && Math.hypot(controls.target.x, controls.target.z) < 16;
+  slots.setCutaway(cameraInsideOffice() || closeOverhead);
+}
+
+function beginTween(solution, duration = 0.9) {
+  cameraTween = {
+    start: performance.now(),
+    duration: duration * 1000,
+    fromPos: camera.position.clone(),
+    toPos: solution.position.clone(),
+    fromTarget: controls.target.clone(),
+    toTarget: solution.target.clone(),
+    fov: solution.fov,
+  };
+  applyProjection(camera, solution);
+}
+
+function stepTween() {
+  if (!cameraTween) return;
+  const u = Math.min(1, (performance.now() - cameraTween.start) / cameraTween.duration);
+  const k = u * u * (3 - 2 * u);
+  camera.position.lerpVectors(cameraTween.fromPos, cameraTween.toPos, k);
+  controls.target.lerpVectors(cameraTween.fromTarget, cameraTween.toTarget, k);
+  if (u >= 1) cameraTween = null;
 }
 
 function resize() {
@@ -185,7 +219,8 @@ function resize() {
   camera.aspect = w / h;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(w, h, false);
-  if (autoFrame) frameTo(currentPositions());
+  if (autoFrame && !streetView) frameTo(currentPositions());
+  else if (streetView && !cameraTween) applyProjection(camera, solveStreetFrame(viewportOpts()));
   else applyProjection(camera, officeProjectionFor(viewportOpts()));
   updateZoomLimit();
 }
@@ -259,8 +294,14 @@ let focus = null;
 function focusBot(id) {
   const character = byId.get(id);
   if (!character) return;
+  if (streetView) {
+    streetView = false;
+    applyStreetControls(false);
+    hud.setStreetView(false);
+  }
   autoFrame = false;
   focus = null;
+  cameraTween = null;
   const index = occupied.indexOf(character);
   const anchor = index >= 0 ? slots[index].position : focusPoint;
   character.focusPoint(anchor);
@@ -279,15 +320,52 @@ function focusBot(id) {
   };
 }
 
+function applyStreetControls(on) {
+  if (on) {
+    controls.minPolarAngle = 1.22;
+    controls.maxPolarAngle = 1.82;
+    controls.minDistance = 4.5;
+    controls.maxDistance = 22;
+  } else {
+    controls.minPolarAngle = 0.08;
+    controls.maxPolarAngle = 1.42;
+    controls.minDistance = 2.4;
+    controls.maxDistance = 96;
+  }
+}
+
+function setStreetView(on) {
+  streetView = on;
+  autoFrame = false;
+  focus = null;
+  applyStreetControls(on);
+  const solution = on ? solveStreetFrame(viewportOpts()) : solveOfficeFrame(viewportOpts());
+  beginTween(solution, 0.95);
+  if (!on) autoFrame = true;
+  hud.setStreetView(on);
+  updateZoomLimit();
+}
+
+function toggleStreetView() {
+  setStreetView(!streetView);
+}
+
 function recenter() {
+  if (streetView) {
+    setStreetView(false);
+    return;
+  }
   autoFrame = true;
   focus = null;
+  cameraTween = null;
+  applyStreetControls(false);
   frameTo(currentPositions());
 }
 
 controls.addEventListener("start", () => {
   autoFrame = false;
   focus = null;
+  cameraTween = null;
 });
 
 function stepFocus(dt) {
@@ -305,6 +383,7 @@ let subscription;
 const hud = createHud({
   onFocus: focusBot,
   onRecenter: recenter,
+  onStreetView: toggleStreetView,
   onStatusUrlChange() {
     subscription?.refresh();
   },
@@ -357,11 +436,27 @@ function animate() {
   }
   stepFocus(dt);
   controls.update();
+  stepTween();
   // Residual orbit damping must not drag the default / Recenter view off
-  // the interior ceiling frame after the user taps Recenter.
-  if (autoFrame && !focus) frameTo(currentPositions());
-  clampTarget();
+  // the overhead office frame after the user taps Recenter.
+  if (autoFrame && !focus && !streetView && !cameraTween) frameTo(currentPositions());
+  if (!cameraTween) clampTarget();
+  updateCutaway();
   renderer.render(scene, camera);
 }
+
+window.__botOfficeCamera.streetView = () => streetView;
+window.__botOfficeCamera.pose = (px, py, pz, tx, ty, tz) => {
+  autoFrame = false;
+  streetView = false;
+  focus = null;
+  cameraTween = null;
+  applyStreetControls(false);
+  hud.setStreetView(false);
+  camera.position.set(px, py, pz);
+  controls.target.set(tx, ty, tz);
+  controls.update();
+  updateCutaway();
+};
 
 requestAnimationFrame(animate);

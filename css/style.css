@@ -42,7 +42,7 @@ body {
   z-index: 2;
   top: 14px;
   left: 14px;
-  width: min(340px, calc(100vw - 28px));
+  width: min(392px, calc(100vw - 28px));
   max-height: calc(100vh - 28px);
   display: flex;
   flex-direction: column;
@@ -90,6 +90,7 @@ body {
 
 #hud-toggle,
 #hud-recenter,
+#hud-street,
 #hud-gear,
 .settings button {
   font: inherit;
@@ -114,8 +115,14 @@ body {
   background: rgba(255, 255, 255, 0.16);
 }
 
+#hud-street.active,
+#hud-street[aria-pressed="true"] {
+  background: rgba(255, 255, 255, 0.2);
+}
+
 #hud-toggle:focus-visible,
 #hud-recenter:focus-visible,
+#hud-street:focus-visible,
 #hud-gear:focus-visible,
 #hud-handle:focus-visible,
 .settings button:focus-visible,
@@ -386,9 +393,16 @@ body {
 
   #hud-toggle,
   #hud-recenter,
+  #hud-street,
   #hud-gear {
     min-height: 44px;
     min-width: 44px;
+  }
+
+  #hud-street,
+  #hud-recenter {
+    padding: 6px 10px;
+    font-size: 13px;
   }
 
   .bot {

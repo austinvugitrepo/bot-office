@@ -275,11 +275,8 @@ export function applyFrame(camera, controls, solution) {
 }
 
 /* -------------------------------------------------------------------------
- * v1.4: true interior ceiling view of the enlarged room.
- *
- * The camera sits inside the enclosed room near ceiling height and looks
- * down. Zoom-out is capped so the camera stays inside the walls. Desktop
- * and portrait mobile both keep the HUD clear of the framed office.
+ * v1.5: free zoom from the office interior out to the surrounding city,
+ * plus an eye-level Street View frame.
  * ---------------------------------------------------------------------- */
 
 export const HOME_DIRECTION = HOME_DIR.clone();
@@ -379,17 +376,18 @@ function clampVec(v, bounds) {
   return v;
 }
 
-/** Largest orbit radius that still keeps the camera inside the room. */
+/** Largest orbit radius for the free office / neighborhood camera. */
 export function fitRoomDistance(viewport, direction) {
   void viewport;
   void direction;
-  // Interior view: zoom-out is limited by the enclosed camera volume,
-  // not by fitting a diorama into the viewport.
-  return 18.6;
+  return 96;
 }
 
+export const STREET_EYE = 1.72;
+
 /**
- * Default / Recenter frame: inside the room near ceiling height, looking down.
+ * Default / Recenter frame: overhead office view. Zoom is no longer locked
+ * inside the room, so this is only the starting pose.
  * @param {{ width: number, height: number, sheetCover?: number }} viewport
  * @param {THREE.Vector3} [direction]
  */
@@ -400,9 +398,6 @@ export function solveOfficeFrame(viewport, direction) {
   const offset = roomViewOffset(profile, width, height);
   const narrow = width <= SHEET_MAX_WIDTH;
 
-  // Desktop looks in from the south-east ceiling corner so the wide room
-  // fits beside the sidebar. Portrait mobile looks across from the east
-  // ceiling so the room's long axis follows the tall screen.
   const lookTarget = narrow
     ? new THREE.Vector3(0.15, 0.85, -0.7)
     : new THREE.Vector3(-0.15, 1.45, -1.15);
@@ -416,8 +411,6 @@ export function solveOfficeFrame(viewport, direction) {
     position.copy(lookTarget).addScaledVector(dir, distance);
   }
 
-  clampVec(position, INTERIOR_CAM);
-  clampVec(lookTarget, INTERIOR_TARGET);
   return {
     position,
     target: lookTarget,
@@ -425,6 +418,26 @@ export function solveOfficeFrame(viewport, direction) {
     aspect: width / height,
     distance: position.distanceTo(lookTarget),
     viewOffset: offset,
+  };
+}
+
+/** Eye-level sidewalk view looking at the Bot Office entrance. */
+export function solveStreetFrame(viewport) {
+  const width = Math.max(viewport.width || 1, 1);
+  const height = Math.max(viewport.height || 1, 1);
+  const profile = roomProfile(width, height, viewport.sheetCover || 0);
+  const narrow = width <= SHEET_MAX_WIDTH;
+  const lookTarget = new THREE.Vector3(0, 3.35, 9.15);
+  const position = narrow
+    ? new THREE.Vector3(-3.8, STREET_EYE, 20.6)
+    : new THREE.Vector3(6.4, STREET_EYE, 20.8);
+  return {
+    position,
+    target: lookTarget,
+    fov: narrow ? 78 : 72,
+    aspect: width / height,
+    distance: position.distanceTo(lookTarget),
+    viewOffset: roomViewOffset({ ...profile, biasX: narrow ? 0 : 0.08, biasY: narrow ? (viewport.sheetCover || 0) * 0.82 : 0.02 }, width, height),
   };
 }
 

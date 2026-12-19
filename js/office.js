@@ -1,7 +1,7 @@
 import * as THREE from "three";
 
 /**
- * Enclosed interior studio office (v1.4).
+ * Bot Office studio and surrounding city (v1.5).
  *
  * Frame (Three.js, Y-up, right-handed):
  *   - Local -Z is "forward". A desk's rotation.y is the yaw a seated bot
@@ -18,7 +18,7 @@ import * as THREE from "three";
 
 const UP = new THREE.Vector3(0, 1, 0);
 
-export const STUDIO_BG = 0xf3eee6;
+export const STUDIO_BG = 0x8ecfff;
 
 // Interior room (world units). Floor and ceiling run wall-to-wall.
 export const ROOM = {
@@ -1047,12 +1047,15 @@ function buildLamp(parent, x, z) {
 }
 
 function buildCeiling(parent) {
+  const ceiling = new THREE.Group();
+  ceiling.name = "ceilingCutaway";
+  parent.add(ceiling);
   const w = ROOM.maxX - ROOM.minX;
   const d = ROOM.maxZ - ROOM.minZ;
   const cx = (ROOM.minX + ROOM.maxX) / 2;
   const cz = (ROOM.minZ + ROOM.maxZ) / 2;
   const y = ROOM.ceilingY;
-  const slab = addMesh(parent, new THREE.BoxGeometry(w + 0.2, 0.12, d + 0.2), ceilingMat, cx, y + 0.06, cz, { shadow: false });
+  const slab = addMesh(ceiling, new THREE.BoxGeometry(w + 0.2, 0.12, d + 0.2), ceilingMat, cx, y + 0.06, cz, { shadow: false });
   slab.receiveShadow = true;
   slab.castShadow = false;
 
@@ -1064,17 +1067,18 @@ function buildCeiling(parent) {
     [-4.2, 6.6], [4.2, 6.6],
   ];
   for (const [px, pz] of panels) {
-    addMesh(parent, new THREE.BoxGeometry(1.55, 0.04, 0.72), ceilingPanel, px, y - 0.03, pz, { shadow: false });
+    addMesh(ceiling, new THREE.BoxGeometry(1.55, 0.04, 0.72), ceilingPanel, px, y - 0.03, pz, { shadow: false });
     const light = new THREE.PointLight(0xffe6c4, 6.5, 9, 2);
     light.position.set(px, y - 0.28, pz);
     parent.add(light);
   }
 
   // Simple coffered trim along the ceiling edge
-  addMesh(parent, new THREE.BoxGeometry(w - 0.2, 0.06, 0.08), trimMat, cx, y - 0.08, ROOM.minZ + 0.28, { shadow: false });
-  addMesh(parent, new THREE.BoxGeometry(w - 0.2, 0.06, 0.08), trimMat, cx, y - 0.08, ROOM.maxZ - 0.28, { shadow: false });
-  addMesh(parent, new THREE.BoxGeometry(0.08, 0.06, d - 0.2), trimMat, ROOM.minX + 0.28, y - 0.08, cz, { shadow: false });
-  addMesh(parent, new THREE.BoxGeometry(0.08, 0.06, d - 0.2), trimMat, ROOM.maxX - 0.28, y - 0.08, cz, { shadow: false });
+  addMesh(ceiling, new THREE.BoxGeometry(w - 0.2, 0.06, 0.08), trimMat, cx, y - 0.08, ROOM.minZ + 0.28, { shadow: false });
+  addMesh(ceiling, new THREE.BoxGeometry(w - 0.2, 0.06, 0.08), trimMat, cx, y - 0.08, ROOM.maxZ - 0.28, { shadow: false });
+  addMesh(ceiling, new THREE.BoxGeometry(0.08, 0.06, d - 0.2), trimMat, ROOM.minX + 0.28, y - 0.08, cz, { shadow: false });
+  addMesh(ceiling, new THREE.BoxGeometry(0.08, 0.06, d - 0.2), trimMat, ROOM.maxX - 0.28, y - 0.08, cz, { shadow: false });
+  return ceiling;
 }
 
 function buildSouthDoor(parent) {
@@ -1143,19 +1147,19 @@ function tickSteam(steam, time) {
 }
 
 function addLights(scene) {
-  const hemi = new THREE.HemisphereLight(0xf6f9ff, 0xc9b089, 0.92);
+  const hemi = new THREE.HemisphereLight(0xe7f6ff, 0xd7c39a, 1.15);
   scene.add(hemi);
 
-  const sun = new THREE.DirectionalLight(0xffe7c4, 2.5);
-  sun.position.set(11, 16.5, 9);
+  const sun = new THREE.DirectionalLight(0xfff1d2, 3.15);
+  sun.position.set(18, 28, 14);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
   sun.shadow.camera.near = 1;
-  sun.shadow.camera.far = 48;
-  sun.shadow.camera.left = -16;
-  sun.shadow.camera.right = 16;
-  sun.shadow.camera.top = 16;
-  sun.shadow.camera.bottom = -16;
+  sun.shadow.camera.far = 90;
+  sun.shadow.camera.left = -32;
+  sun.shadow.camera.right = 32;
+  sun.shadow.camera.top = 32;
+  sun.shadow.camera.bottom = -32;
   sun.shadow.bias = -0.00035;
   sun.shadow.normalBias = 0.03;
   sun.target.position.set(0, 0.4, -0.2);
@@ -1233,24 +1237,45 @@ function buildFloorPlanter(parent, x, z, scale = 1) {
   addMesh(g, new THREE.SphereGeometry(0.14, 8, 6), leafDark, 0.24, 0.46, -0.02).scale.set(1.05, 0.68, 1);
 }
 
-function makeFacadeTexture(base, lit, dark) {
+function makeFacadeTexture(base, lit, dark, accent) {
   const canvas = document.createElement("canvas");
-  canvas.width = 128;
-  canvas.height = 256;
+  canvas.width = 256;
+  canvas.height = 512;
   const g = canvas.getContext("2d");
   g.fillStyle = base;
-  g.fillRect(0, 0, 128, 256);
-  for (let y = 8; y < 248; y += 14) {
-    for (let x = 6; x < 122; x += 12) {
-      const on = ((x * 13 + y * 7) % 5) !== 0;
+  g.fillRect(0, 0, 256, 512);
+  // Ground-floor storefront band.
+  g.fillStyle = accent || "#3d4c5c";
+  g.fillRect(0, 430, 256, 82);
+  g.fillStyle = lit;
+  g.fillRect(18, 448, 96, 48);
+  g.fillRect(142, 448, 96, 48);
+  g.fillStyle = "rgba(255,255,255,0.28)";
+  g.fillRect(22, 452, 40, 18);
+  g.fillRect(146, 452, 40, 18);
+  // Upper floors: readable window grid with sills and mullions.
+  for (let row = 0; row < 7; row++) {
+    const y = 28 + row * 56;
+    g.fillStyle = "rgba(40, 36, 32, 0.16)";
+    g.fillRect(0, y + 46, 256, 4);
+    for (let col = 0; col < 4; col++) {
+      const x = 16 + col * 60;
+      const on = ((row * 3 + col * 5 + base.length) % 4) !== 0;
+      g.fillStyle = "#2c333c";
+      g.fillRect(x - 2, y - 2, 40, 40);
       g.fillStyle = on ? lit : dark;
-      g.fillRect(x, y, 7, 9);
+      g.fillRect(x, y, 36, 36);
+      g.fillStyle = "rgba(255,255,255,0.22)";
+      g.fillRect(x + 3, y + 3, 14, 12);
+      g.fillStyle = "#2c333c";
+      g.fillRect(x + 17, y, 2, 36);
+      g.fillRect(x, y + 17, 36, 2);
     }
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.anisotropy = 4;
   return tex;
 }
@@ -1261,10 +1286,10 @@ function makeSkyDomeTexture() {
   canvas.height = 256;
   const g = canvas.getContext("2d");
   const grad = g.createLinearGradient(0, 0, 0, 256);
-  grad.addColorStop(0, "#6eb6e4");
-  grad.addColorStop(0.42, "#b7ddf4");
-  grad.addColorStop(0.72, "#e7f3fb");
-  grad.addColorStop(1, "#f4efe4");
+  grad.addColorStop(0, "#1c78d4");
+  grad.addColorStop(0.38, "#4aa3ea");
+  grad.addColorStop(0.72, "#9fd4f8");
+  grad.addColorStop(1, "#e7f6ff");
   g.fillStyle = grad;
   g.fillRect(0, 0, 16, 256);
   const tex = new THREE.CanvasTexture(canvas);
@@ -1279,14 +1304,214 @@ function addExteriorTree(parent, x, z, scale, tone) {
   parent.add(g);
   addMesh(g, new THREE.CylinderGeometry(0.08, 0.12, 0.7, 6), woodDark, 0, 0.35, 0, { shadow: false });
   const crown = tone === 1 ? leafBright : tone === 2 ? leafDark : leaf;
-  addMesh(g, new THREE.SphereGeometry(0.55, 8, 6), crown, 0, 1.05, 0, { shadow: false }).scale.set(1.05, 0.85, 1.05);
-  addMesh(g, new THREE.SphereGeometry(0.38, 8, 6), leafBright, 0.22, 1.22, 0.08, { shadow: false });
-  addMesh(g, new THREE.SphereGeometry(0.32, 7, 6), leafDark, -0.2, 0.95, -0.1, { shadow: false });
+  addMesh(g, new THREE.SphereGeometry(0.72, 8, 6), crown, 0, 1.15, 0, { shadow: false }).scale.set(1.15, 0.95, 1.15);
+  addMesh(g, new THREE.SphereGeometry(0.48, 8, 6), leafBright, 0.28, 1.38, 0.1, { shadow: false });
+  addMesh(g, new THREE.SphereGeometry(0.42, 7, 6), leafDark, -0.26, 1.05, -0.12, { shadow: false });
 }
 
 function addExteriorBush(parent, x, z, scale) {
   const bush = addMesh(parent, new THREE.SphereGeometry(0.38, 8, 6), leaf, x, 0.28 * scale, z, { shadow: false });
   bush.scale.set(scale * 1.3, scale * 0.7, scale * 1.15);
+}
+
+const facadeShell = new THREE.MeshStandardMaterial({ color: 0xe7e1d6, roughness: 0.78, metalness: 0.04 });
+const roofMat = new THREE.MeshStandardMaterial({ color: 0x6d7278, roughness: 0.82, metalness: 0.08 });
+const awningMat = new THREE.MeshStandardMaterial({ color: 0x2f6f68, roughness: 0.62, metalness: 0.04 });
+
+/** Outer shell, cornice, entrance, and roof. Roof and ceiling hide for the interior cutaway. */
+function buildBuildingShell(scene) {
+  const shell = new THREE.Group();
+  shell.name = "buildingShell";
+  scene.add(shell);
+
+  const w = ROOM.maxX - ROOM.minX;
+  const d = ROOM.maxZ - ROOM.minZ;
+  const h = ROOM.wallH;
+  const out = 0.08;
+
+  // Outer cladding frames the large windows without covering the glass.
+  const sillH = 0.52;
+  const openingTop = Math.min(h - 1.05, 4.85);
+  const headerH = h - openingTop;
+  const sideH = openingTop - sillH;
+  const sideY = sillH + sideH / 2;
+  const skin = 0.06;
+  const pierW = 0.72;
+  const centerW = 3.5;
+  const winW = (w - pierW * 2 - centerW) / 2 - 0.06;
+  const winCenters = [-(centerW / 2 + winW / 2 + 0.03), centerW / 2 + winW / 2 + 0.03];
+  for (const zFace of [ROOM.minZ - skin / 2, ROOM.maxZ + skin / 2]) {
+    addMesh(shell, new THREE.BoxGeometry(w + 0.16, sillH, skin), facadeShell, 0, sillH / 2, zFace, { shadow: false });
+    addMesh(shell, new THREE.BoxGeometry(w + 0.16, headerH, skin), facadeShell, 0, h - headerH / 2, zFace, { shadow: false });
+    addMesh(shell, new THREE.BoxGeometry(pierW, sideH, skin), facadeShell, -w / 2 + pierW / 2, sideY, zFace, { shadow: false });
+    addMesh(shell, new THREE.BoxGeometry(centerW, sideH, skin), facadeShell, 0, sideY, zFace, { shadow: false });
+    addMesh(shell, new THREE.BoxGeometry(pierW, sideH, skin), facadeShell, w / 2 - pierW / 2, sideY, zFace, { shadow: false });
+    for (const wx of winCenters) {
+      addMesh(shell, new THREE.BoxGeometry(winW + 0.22, 0.1, skin + 0.08), trimMat, wx, sillH, zFace, { shadow: false });
+      addMesh(shell, new THREE.BoxGeometry(winW + 0.16, 0.08, skin + 0.06), trimMat, wx, openingTop, zFace, { shadow: false });
+    }
+  }
+  const pierD = 1.45;
+  const glassD = d - pierD * 2;
+  for (const xFace of [ROOM.minX - skin / 2, ROOM.maxX + skin / 2]) {
+    addMesh(shell, new THREE.BoxGeometry(skin, sillH, d + 0.16), facadeShell, xFace, sillH / 2, 0, { shadow: false });
+    addMesh(shell, new THREE.BoxGeometry(skin, headerH, d + 0.16), facadeShell, xFace, h - headerH / 2, 0, { shadow: false });
+    addMesh(shell, new THREE.BoxGeometry(skin, sideH, pierD), facadeShell, xFace, sideY, -d / 2 + pierD / 2, { shadow: false });
+    addMesh(shell, new THREE.BoxGeometry(skin, sideH, pierD), facadeShell, xFace, sideY, d / 2 - pierD / 2, { shadow: false });
+    addMesh(shell, new THREE.BoxGeometry(skin + 0.08, 0.1, glassD + 0.22), trimMat, xFace, sillH, 0, { shadow: false });
+    addMesh(shell, new THREE.BoxGeometry(skin + 0.06, 0.08, glassD + 0.16), trimMat, xFace, openingTop, 0, { shadow: false });
+  }
+
+  // Base plinth so the exterior reads as a finished ground floor.
+  addMesh(shell, new THREE.BoxGeometry(w + 0.42, 0.28, 0.12), trimMat, 0, 0.14, ROOM.minZ - out, { shadow: false });
+  addMesh(shell, new THREE.BoxGeometry(w + 0.42, 0.28, 0.12), trimMat, 0, 0.14, ROOM.maxZ + out, { shadow: false });
+  addMesh(shell, new THREE.BoxGeometry(0.12, 0.28, d + 0.42), trimMat, ROOM.minX - out, 0.14, 0, { shadow: false });
+  addMesh(shell, new THREE.BoxGeometry(0.12, 0.28, d + 0.42), trimMat, ROOM.maxX + out, 0.14, 0, { shadow: false });
+
+  // Corner pilasters and a mid-height trim band.
+  for (const [px, pz] of [[ROOM.minX, ROOM.minZ], [ROOM.minX, ROOM.maxZ], [ROOM.maxX, ROOM.minZ], [ROOM.maxX, ROOM.maxZ]]) {
+    addMesh(shell, new THREE.BoxGeometry(0.38, h, 0.38), trimMat, px, h / 2, pz, { shadow: false });
+  }
+  addMesh(shell, new THREE.BoxGeometry(w + 0.2, 0.12, 0.08), trimMat, 0, 5.15, ROOM.minZ - out, { shadow: false });
+  addMesh(shell, new THREE.BoxGeometry(w + 0.2, 0.12, 0.08), trimMat, 0, 5.15, ROOM.maxZ + out, { shadow: false });
+  addMesh(shell, new THREE.BoxGeometry(0.08, 0.12, d + 0.2), trimMat, ROOM.minX - out, 5.15, 0, { shadow: false });
+  addMesh(shell, new THREE.BoxGeometry(0.08, 0.12, d + 0.2), trimMat, ROOM.maxX + out, 5.15, 0, { shadow: false });
+
+  // Upper-floor windows so the street facade stays finished above the big openings.
+  const upperGlass = new THREE.MeshStandardMaterial({
+    color: 0xb9d7ea,
+    roughness: 0.18,
+    metalness: 0.08,
+    transparent: true,
+    opacity: 0.55,
+  });
+  for (const zFace of [ROOM.minZ - 0.05, ROOM.maxZ + 0.05]) {
+    for (let i = -4; i <= 4; i++) {
+      if (i === 0) continue;
+      addMesh(shell, new THREE.BoxGeometry(1.28, 1.48, 0.06), frameDark, i * 2.35, 6.55, zFace, { shadow: false });
+      addMesh(shell, new THREE.BoxGeometry(1.08, 1.28, 0.05), upperGlass, i * 2.35, 6.55, zFace + Math.sign(zFace) * 0.02, { shadow: false });
+      addMesh(shell, new THREE.BoxGeometry(1.28, 0.08, 0.08), trimMat, i * 2.35, 5.76, zFace, { shadow: false });
+    }
+  }
+  for (const xFace of [ROOM.minX - 0.05, ROOM.maxX + 0.05]) {
+    for (let i = -3; i <= 3; i++) {
+      addMesh(shell, new THREE.BoxGeometry(0.06, 1.48, 1.28), frameDark, xFace, 6.55, i * 2.2, { shadow: false });
+      addMesh(shell, new THREE.BoxGeometry(0.05, 1.28, 1.08), upperGlass, xFace + Math.sign(xFace) * 0.02, 6.55, i * 2.2, { shadow: false });
+      addMesh(shell, new THREE.BoxGeometry(0.08, 0.08, 1.28), trimMat, xFace, 5.76, i * 2.2, { shadow: false });
+    }
+  }
+
+  const roof = new THREE.Group();
+  roof.name = "roofShell";
+  shell.add(roof);
+  // Cornice / roofline hides with the roof during the interior cutaway.
+  addMesh(roof, new THREE.BoxGeometry(w + 0.7, 0.22, d + 0.7), trimMat, 0, h + 0.08, 0, { shadow: false });
+
+  // South entrance, doors, and awning.
+  const entry = new THREE.Group();
+  entry.position.set(0, 0, ROOM.maxZ + 0.12);
+  shell.add(entry);
+  addMesh(entry, new THREE.BoxGeometry(2.3, 2.7, 0.12), facadeShell, 0, 1.4, 0, { shadow: false });
+  addMesh(entry, new THREE.BoxGeometry(0.92, 2.35, 0.08), doorMat, -0.5, 1.2, 0.08, { shadow: false });
+  addMesh(entry, new THREE.BoxGeometry(0.92, 2.35, 0.08), doorMat, 0.5, 1.2, 0.08, { shadow: false });
+  addMesh(entry, new THREE.BoxGeometry(2.15, 0.1, 0.1), woodLight, 0, 2.48, 0.08, { shadow: false });
+  addMesh(entry, new THREE.SphereGeometry(0.045, 8, 6), brass, -0.12, 1.15, 0.14, { shadow: false });
+  addMesh(entry, new THREE.SphereGeometry(0.045, 8, 6), brass, 0.12, 1.15, 0.14, { shadow: false });
+  addMesh(entry, new THREE.BoxGeometry(3.1, 0.08, 1.35), awningMat, 0, 2.72, 0.7, { shadow: false });
+  addMesh(entry, new THREE.BoxGeometry(3.1, 0.16, 0.08), awningMat, 0, 2.62, 1.34, { shadow: false });
+  addMesh(entry, new THREE.BoxGeometry(2.6, 0.08, 1.5), trimMat, 0, 0.04, 0.85, { shadow: false });
+
+  addMesh(roof, new THREE.BoxGeometry(w + 0.35, 0.18, d + 0.35), roofMat, 0, h + 0.28, 0, { shadow: false });
+  // Parapet
+  addMesh(roof, new THREE.BoxGeometry(w + 0.55, 0.42, 0.16), facadeShell, 0, h + 0.52, ROOM.minZ - 0.12, { shadow: false });
+  addMesh(roof, new THREE.BoxGeometry(w + 0.55, 0.42, 0.16), facadeShell, 0, h + 0.52, ROOM.maxZ + 0.12, { shadow: false });
+  addMesh(roof, new THREE.BoxGeometry(0.16, 0.42, d + 0.55), facadeShell, ROOM.minX - 0.12, h + 0.52, 0, { shadow: false });
+  addMesh(roof, new THREE.BoxGeometry(0.16, 0.42, d + 0.55), facadeShell, ROOM.maxX + 0.12, h + 0.52, 0, { shadow: false });
+  // HVAC and skylight
+  addMesh(roof, new THREE.BoxGeometry(1.6, 0.7, 1.15), metal, -4.2, h + 0.72, -2.2, { shadow: false });
+  addMesh(roof, new THREE.BoxGeometry(1.3, 0.55, 1.0), rackSteel, -2.3, h + 0.64, -2.1, { shadow: false });
+  addMesh(roof, new THREE.BoxGeometry(1.8, 0.62, 1.2), metal, 4.6, h + 0.68, 1.8, { shadow: false });
+  addMesh(roof, new THREE.CylinderGeometry(0.28, 0.28, 0.7, 10), metal, 6.4, h + 0.72, -3.4, { shadow: false });
+  const skyMat = new THREE.MeshStandardMaterial({
+    color: 0xb9e4ff,
+    emissive: 0x8ec8ef,
+    emissiveIntensity: 0.35,
+    roughness: 0.2,
+    metalness: 0.05,
+    transparent: true,
+    opacity: 0.72,
+  });
+  addMesh(roof, new THREE.BoxGeometry(2.4, 0.08, 1.6), skyMat, 0.4, h + 0.4, 0.2, { shadow: false });
+  addMesh(roof, new THREE.BoxGeometry(2.55, 0.1, 0.08), frameDark, 0.4, h + 0.46, -0.62, { shadow: false });
+  addMesh(roof, new THREE.BoxGeometry(2.55, 0.1, 0.08), frameDark, 0.4, h + 0.46, 1.02, { shadow: false });
+
+  return { shell, roof };
+}
+
+const carGlass = new THREE.MeshStandardMaterial({ color: 0x9ec7de, roughness: 0.18, metalness: 0.2 });
+const carWheel = new THREE.MeshStandardMaterial({ color: 0x1c1e22, roughness: 0.7, metalness: 0.1 });
+const carBodyGeo = new THREE.BoxGeometry(1.7, 0.42, 0.78);
+const carCabinGeo = new THREE.BoxGeometry(0.9, 0.34, 0.7);
+const carGlassGeo = new THREE.BoxGeometry(0.72, 0.22, 0.66);
+const carWheelGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.12, 8);
+const carPaints = new Map();
+
+function carPaint(color) {
+  let mat = carPaints.get(color);
+  if (!mat) {
+    mat = new THREE.MeshStandardMaterial({ color, roughness: 0.42, metalness: 0.28 });
+    carPaints.set(color, mat);
+  }
+  return mat;
+}
+
+function addCar(parent, x, z, yaw, color) {
+  const g = new THREE.Group();
+  g.position.set(x, 0, z);
+  g.rotation.y = yaw;
+  parent.add(g);
+  const body = carPaint(color);
+  addMesh(g, carBodyGeo, body, 0, 0.42, 0, { shadow: false });
+  addMesh(g, carCabinGeo, body, -0.08, 0.74, 0, { shadow: false });
+  addMesh(g, carGlassGeo, carGlass, -0.06, 0.76, 0, { shadow: false });
+  for (const [wx, wz] of [[-0.52, 0.4], [0.52, 0.4], [-0.52, -0.4], [0.52, -0.4]]) {
+    const tire = addMesh(g, carWheelGeo, carWheel, wx, 0.16, wz, { shadow: false });
+    tire.rotation.x = Math.PI / 2;
+  }
+  return g;
+}
+
+function addStreetlight(parent, x, z) {
+  addMesh(parent, new THREE.CylinderGeometry(0.05, 0.07, 3.2, 6), frameDark, x, 1.6, z, { shadow: false });
+  addMesh(parent, new THREE.BoxGeometry(0.7, 0.06, 0.06), frameDark, x + 0.28, 3.15, z, { shadow: false });
+  const lamp = new THREE.MeshStandardMaterial({ color: 0xfff4d2, emissive: 0xffe2a0, emissiveIntensity: 0.55, roughness: 0.4 });
+  addMesh(parent, new THREE.BoxGeometry(0.22, 0.1, 0.16), lamp, x + 0.58, 3.08, z, { shadow: false });
+}
+
+function addTrafficSignal(parent, x, z, yaw) {
+  const g = new THREE.Group();
+  g.position.set(x, 0, z);
+  g.rotation.y = yaw;
+  parent.add(g);
+  addMesh(g, new THREE.CylinderGeometry(0.045, 0.055, 2.6, 6), frameDark, 0, 1.3, 0, { shadow: false });
+  addMesh(g, new THREE.BoxGeometry(0.22, 0.62, 0.18), frameDark, 0, 2.55, 0, { shadow: false });
+  const red = new THREE.MeshStandardMaterial({ color: 0xff4a3a, emissive: 0xff2a1a, emissiveIntensity: 0.8, roughness: 0.4 });
+  const amber = new THREE.MeshStandardMaterial({ color: 0xffc14a, emissive: 0xcc8a10, emissiveIntensity: 0.25, roughness: 0.4 });
+  const green = new THREE.MeshStandardMaterial({ color: 0x3dcc6a, emissive: 0x1a8a3a, emissiveIntensity: 0.35, roughness: 0.4 });
+  addMesh(g, new THREE.SphereGeometry(0.055, 8, 6), red, 0, 2.72, 0.1, { shadow: false });
+  addMesh(g, new THREE.SphereGeometry(0.055, 8, 6), amber, 0, 2.55, 0.1, { shadow: false });
+  addMesh(g, new THREE.SphereGeometry(0.055, 8, 6), green, 0, 2.38, 0.1, { shadow: false });
+}
+
+function addBench(parent, x, z, yaw) {
+  const g = new THREE.Group();
+  g.position.set(x, 0, z);
+  g.rotation.y = yaw;
+  parent.add(g);
+  addMesh(g, new THREE.BoxGeometry(1.15, 0.06, 0.38), wood, 0, 0.38, 0, { shadow: false });
+  addMesh(g, new THREE.BoxGeometry(1.15, 0.32, 0.06), wood, 0, 0.56, -0.16, { shadow: false });
+  addMesh(g, new THREE.BoxGeometry(0.06, 0.36, 0.32), frameDark, -0.46, 0.18, 0, { shadow: false });
+  addMesh(g, new THREE.BoxGeometry(0.06, 0.36, 0.32), frameDark, 0.46, 0.18, 0, { shadow: false });
 }
 
 /**
@@ -1299,138 +1524,244 @@ function buildExterior(scene) {
   scene.add(exterior);
 
   const sky = new THREE.Mesh(
-    new THREE.SphereGeometry(96, 24, 16),
+    new THREE.SphereGeometry(210, 28, 18),
     new THREE.MeshBasicMaterial({ map: makeSkyDomeTexture(), side: THREE.BackSide, fog: false, depthWrite: false }),
   );
   sky.renderOrder = -2;
   exterior.add(sky);
 
-  const grass = new THREE.MeshStandardMaterial({ color: 0x5f934c, roughness: 0.95, metalness: 0 });
-  const lawn = addMesh(exterior, new THREE.BoxGeometry(160, 0.2, 160), grass, 0, -0.28, 0, { shadow: false });
+  const grass = new THREE.MeshStandardMaterial({ color: 0x5ea34c, roughness: 0.95, metalness: 0 });
+  const paving = new THREE.MeshStandardMaterial({ color: 0xcfc6b6, roughness: 0.92, metalness: 0 });
+  const lawn = addMesh(exterior, new THREE.BoxGeometry(220, 0.2, 220), paving, 0, -0.28, 0, { shadow: false });
   lawn.receiveShadow = true;
 
-  const pathMat = new THREE.MeshStandardMaterial({ color: 0xd5cbb8, roughness: 0.9, metalness: 0 });
-  const roadMat = new THREE.MeshStandardMaterial({ color: 0x5c6168, roughness: 0.86, metalness: 0.05 });
-  const curbMat = new THREE.MeshStandardMaterial({ color: 0xb7b1a6, roughness: 0.8, metalness: 0.02 });
-  // Sidewalk, curb, and street sit just outside the four walls.
-  addMesh(exterior, new THREE.BoxGeometry(ROOM.maxX - ROOM.minX + 3.2, 0.05, 1.3), pathMat, 0, -0.15, ROOM.minZ - 0.95, { shadow: false });
-  addMesh(exterior, new THREE.BoxGeometry(ROOM.maxX - ROOM.minX + 3.2, 0.05, 1.3), pathMat, 0, -0.15, ROOM.maxZ + 0.95, { shadow: false });
-  addMesh(exterior, new THREE.BoxGeometry(1.3, 0.05, ROOM.maxZ - ROOM.minZ + 3.2), pathMat, ROOM.minX - 0.95, -0.15, 0, { shadow: false });
-  addMesh(exterior, new THREE.BoxGeometry(1.3, 0.05, ROOM.maxZ - ROOM.minZ + 3.2), pathMat, ROOM.maxX + 0.95, -0.15, 0, { shadow: false });
-  addMesh(exterior, new THREE.BoxGeometry(ROOM.maxX - ROOM.minX + 10, 0.06, 3.4), roadMat, 0, -0.14, ROOM.minZ - 3.3, { shadow: false });
-  addMesh(exterior, new THREE.BoxGeometry(ROOM.maxX - ROOM.minX + 10, 0.06, 3.4), roadMat, 0, -0.14, ROOM.maxZ + 3.3, { shadow: false });
-  addMesh(exterior, new THREE.BoxGeometry(3.4, 0.06, ROOM.maxZ - ROOM.minZ + 10), roadMat, ROOM.minX - 3.3, -0.14, 0, { shadow: false });
-  addMesh(exterior, new THREE.BoxGeometry(3.4, 0.06, ROOM.maxZ - ROOM.minZ + 10), roadMat, ROOM.maxX + 3.3, -0.14, 0, { shadow: false });
-  addMesh(exterior, new THREE.BoxGeometry(ROOM.maxX - ROOM.minX + 10, 0.08, 0.18), curbMat, 0, -0.12, ROOM.minZ - 1.7, { shadow: false });
-  addMesh(exterior, new THREE.BoxGeometry(ROOM.maxX - ROOM.minX + 10, 0.08, 0.18), curbMat, 0, -0.12, ROOM.maxZ + 1.7, { shadow: false });
-  // Park paths cutting through the near lawn toward the skyline.
-  addMesh(exterior, new THREE.BoxGeometry(1.2, 0.04, 8), pathMat, -4.5, -0.13, ROOM.minZ - 8.2, { shadow: false });
-  addMesh(exterior, new THREE.BoxGeometry(1.2, 0.04, 8), pathMat, 5.2, -0.13, ROOM.maxZ + 8.2, { shadow: false });
-  addMesh(exterior, new THREE.BoxGeometry(8, 0.04, 1.2), pathMat, ROOM.maxX + 8.2, -0.13, 2.2, { shadow: false });
+  const pathMat = new THREE.MeshStandardMaterial({ color: 0xe4dccf, roughness: 0.9, metalness: 0 });
+  const roadMat = new THREE.MeshStandardMaterial({ color: 0x4a5058, roughness: 0.88, metalness: 0.04 });
+  const curbMat = new THREE.MeshStandardMaterial({ color: 0xd5cdc0, roughness: 0.8, metalness: 0.02 });
+  const laneMat = new THREE.MeshStandardMaterial({ color: 0xf4f0e6, roughness: 0.7, metalness: 0 });
+  const crossMat = new THREE.MeshStandardMaterial({ color: 0xf7f4ec, roughness: 0.72, metalness: 0 });
+  const blockMat = new THREE.MeshStandardMaterial({ color: 0xd8d0c2, roughness: 0.9, metalness: 0 });
+
+  const roadGeoX = new THREE.BoxGeometry(118, 0.05, 6.4);
+  const roadGeoZ = new THREE.BoxGeometry(6.4, 0.05, 118);
+  const walkGeoX = new THREE.BoxGeometry(118, 0.05, 2.2);
+  const walkGeoZ = new THREE.BoxGeometry(2.2, 0.05, 118);
+  const dashX = new THREE.BoxGeometry(1.2, 0.02, 0.12);
+  const dashZ = new THREE.BoxGeometry(0.12, 0.02, 1.2);
+
+  function addRoadX(z) {
+    addMesh(exterior, roadGeoX, roadMat, 0, -0.15, z, { shadow: false });
+    addMesh(exterior, walkGeoX, pathMat, 0, -0.14, z - 4.3, { shadow: false });
+    addMesh(exterior, walkGeoX, pathMat, 0, -0.14, z + 4.3, { shadow: false });
+    addMesh(exterior, new THREE.BoxGeometry(118, 0.1, 0.16), curbMat, 0, -0.1, z - 3.28, { shadow: false });
+    addMesh(exterior, new THREE.BoxGeometry(118, 0.1, 0.16), curbMat, 0, -0.1, z + 3.28, { shadow: false });
+    for (let x = -52; x <= 52; x += 3.1) {
+      if (Math.abs(Math.abs(x) - 17.8) < 4.2 || Math.abs(Math.abs(x) - 36) < 4.2) continue;
+      addMesh(exterior, dashX, laneMat, x, -0.12, z, { shadow: false });
+    }
+  }
+  function addRoadZ(x) {
+    addMesh(exterior, roadGeoZ, roadMat, x, -0.15, 0, { shadow: false });
+    addMesh(exterior, walkGeoZ, pathMat, x - 4.3, -0.14, 0, { shadow: false });
+    addMesh(exterior, walkGeoZ, pathMat, x + 4.3, -0.14, 0, { shadow: false });
+    addMesh(exterior, new THREE.BoxGeometry(0.16, 0.1, 118), curbMat, x - 3.28, -0.1, 0, { shadow: false });
+    addMesh(exterior, new THREE.BoxGeometry(0.16, 0.1, 118), curbMat, x + 3.28, -0.1, 0, { shadow: false });
+    for (let z = -52; z <= 52; z += 3.1) {
+      if (Math.abs(Math.abs(z) - 14.8) < 4.2 || Math.abs(Math.abs(z) - 34) < 4.2) continue;
+      addMesh(exterior, dashZ, laneMat, x, -0.12, z, { shadow: false });
+    }
+  }
+
+  // Streets wrapping the Bot Office block and the neighboring blocks.
+  const roadZ = 14.8;
+  const roadX = 17.8;
+  const farZ = 34;
+  const farX = 36;
+  for (const z of [-farZ, -roadZ, roadZ, farZ]) addRoadX(z);
+  for (const x of [-farX, -roadX, roadX, farX]) addRoadZ(x);
+
+  const intersections = [];
+  for (const x of [-farX, -roadX, roadX, farX]) {
+    for (const z of [-farZ, -roadZ, roadZ, farZ]) intersections.push([x, z]);
+  }
+  for (const [cx, cz] of intersections) {
+    addMesh(exterior, new THREE.BoxGeometry(6.5, 0.045, 6.5), roadMat, cx, -0.145, cz, { shadow: false });
+    for (let i = -2; i <= 2; i++) {
+      addMesh(exterior, new THREE.BoxGeometry(0.26, 0.025, 1.7), crossMat, cx + i * 0.46, -0.115, cz - 4.15, { shadow: false });
+      addMesh(exterior, new THREE.BoxGeometry(0.26, 0.025, 1.7), crossMat, cx + i * 0.46, -0.115, cz + 4.15, { shadow: false });
+      addMesh(exterior, new THREE.BoxGeometry(1.7, 0.025, 0.26), crossMat, cx - 4.15, -0.115, cz + i * 0.46, { shadow: false });
+      addMesh(exterior, new THREE.BoxGeometry(1.7, 0.025, 0.26), crossMat, cx + 4.15, -0.115, cz + i * 0.46, { shadow: false });
+    }
+  }
+
+  // Sidewalk pads stay inside the curbs so the street grid reads as continuous roads.
+  const blocks = [
+    [-26.6, -24.4, 8.2, 8.0], [0, -24.4, 24.2, 8.0], [26.6, -24.4, 8.2, 8.0],
+    [-26.6, 0, 8.2, 18.2], [26.6, 0, 8.2, 18.2],
+    [-26.6, 24.4, 8.2, 8.0], [0, 24.4, 24.2, 8.0], [26.6, 24.4, 8.2, 8.0],
+    [-46.2, -24.4, 8.4, 8.0], [-46.2, 0, 8.4, 18.2], [-46.2, 24.4, 8.4, 8.0],
+    [46.2, -24.4, 8.4, 8.0], [46.2, 0, 8.4, 18.2], [46.2, 24.4, 8.4, 8.0],
+    [-26.6, -44.2, 8.2, 8.0], [0, -44.2, 24.2, 8.0], [26.6, -44.2, 8.2, 8.0],
+    [-26.6, 44.2, 8.2, 8.0], [0, 44.2, 24.2, 8.0], [26.6, 44.2, 8.2, 8.0],
+  ];
+  for (const [bx, bz, bw, bd] of blocks) {
+    addMesh(exterior, new THREE.BoxGeometry(bw, 0.05, bd), blockMat, bx, -0.14, bz, { shadow: false });
+  }
 
   const facades = [
-    makeFacadeTexture("#8d97a4", "#f4e2a8", "#314353"),
-    makeFacadeTexture("#c2b19a", "#ffe7b0", "#5a4636"),
-    makeFacadeTexture("#6f8494", "#d7ecff", "#243848"),
-    makeFacadeTexture("#b7c0b4", "#fff1c4", "#3d4a42"),
+    makeFacadeTexture("#c4b29a", "#f3e2b0", "#5a4636", "#6d5340"),
+    makeFacadeTexture("#8ea0ae", "#e7f4ff", "#2c4254", "#3d5568"),
+    makeFacadeTexture("#d7c3a4", "#fff1c8", "#6a5138", "#8a6844"),
+    makeFacadeTexture("#b7c2b4", "#f7f0c8", "#3d4a42", "#4e5d52"),
+    makeFacadeTexture("#c9a898", "#ffe6c4", "#5c4036", "#7a5346"),
+    makeFacadeTexture("#9aabba", "#dcecff", "#314353", "#456078"),
+  ];
+  const facadeMats = facades.map((map) => new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map,
+    roughness: 0.72,
+    metalness: 0.04,
+  }));
+  const roofCaps = [
+    new THREE.MeshStandardMaterial({ color: 0x5c6168, roughness: 0.84 }),
+    new THREE.MeshStandardMaterial({ color: 0x6d5a4c, roughness: 0.86 }),
+    new THREE.MeshStandardMaterial({ color: 0x4e5962, roughness: 0.82 }),
   ];
   const buildings = [
-    // Near skyline, close enough to fill the enlarged windows.
-    [-16, -18.4, 5.2, 6.4, 4.2], [-9.5, -19.0, 4.4, 8.6, 3.8], [-3.2, -18.2, 5.6, 5.6, 4.0],
-    [3.6, -19.2, 4.8, 9.4, 3.6], [10.2, -18.4, 5.4, 7.1, 4.2], [16.4, -17.8, 4.2, 8.0, 3.6],
-    [-16.5, 18.4, 5.0, 7.4, 4.0], [-9.2, 19.0, 4.6, 5.8, 3.8], [-2.4, 18.2, 5.8, 9.0, 4.2],
-    [4.4, 18.8, 4.4, 6.2, 3.6], [10.6, 18.0, 5.2, 8.4, 4.0], [16.8, 18.6, 4.0, 5.4, 3.4],
-    [-18.6, -8.5, 4.0, 8.2, 4.6], [-18.2, -1.5, 3.6, 6.0, 4.2], [-18.8, 6.2, 4.4, 9.2, 4.0],
-    [18.6, -7.8, 4.2, 7.0, 4.4], [18.2, 0.8, 3.8, 8.8, 4.0], [18.8, 8.4, 4.6, 6.2, 4.2],
-    // Mid layer
-    [-24, -24, 5.4, 16, 4.2], [-14, -26, 4.8, 11, 3.8], [-4, -27, 6.0, 18, 4.4],
-    [6, -26, 5.0, 13, 4.0], [16, -25, 5.6, 17, 4.2], [25, -22, 4.6, 10, 3.6],
-    [-25, 23, 5.2, 14, 4.0], [-12, 26, 5.8, 12, 4.2], [2, 27, 5.0, 16, 3.8],
-    [14, 25, 4.8, 11, 4.0], [24, 22, 5.4, 15, 4.2],
-    [-27, -12, 4.6, 15, 4.0], [-28, 4, 5.0, 10, 4.2], [-26, 14, 4.4, 17, 3.8],
-    [27, -11, 4.8, 12, 4.0], [28, 5, 5.2, 16, 4.2], [26, 15, 4.6, 9, 3.8],
-    // Far silhouettes
-    [-36, -18, 6.4, 22, 4.8], [-38, 6, 5.8, 18, 4.4], [37, -10, 6.2, 21, 4.6],
-    [38, 12, 5.6, 16, 4.2], [-14, -38, 7.0, 24, 5.0], [8, -40, 6.2, 19, 4.6],
-    [-8, 40, 6.6, 20, 4.8], [12, 42, 5.8, 15, 4.4],
+    [-8.0, -24.4, 6.2, 11.5, 5.6], [0.2, -24.5, 6.4, 15.2, 5.8], [8.2, -24.3, 6.0, 9.4, 5.6],
+    [-8.0, 24.4, 6.2, 13.4, 5.6], [0.3, 24.3, 6.2, 10.2, 5.6], [8.1, 24.5, 6.4, 16.0, 5.8],
+    [-26.6, -6.0, 5.8, 14.6, 5.6], [-26.5, 1.2, 5.6, 9.6, 5.4], [-26.6, 7.6, 5.8, 12.2, 5.6],
+    [26.6, -6.4, 5.8, 12.8, 5.6], [26.5, 0.8, 6.0, 17.4, 5.8], [26.6, 7.8, 5.6, 10.4, 5.4],
+    [-8.4, -44.0, 6.6, 18.0, 6.2], [0.0, -44.2, 7.0, 13.2, 6.4], [8.6, -43.8, 6.2, 20.4, 6.0],
+    [-8.2, 44.1, 6.4, 15.6, 6.2], [0.3, 43.8, 6.8, 11.4, 6.0], [8.4, 44.2, 6.2, 17.8, 6.2],
+    [-46.0, -6.4, 6.4, 16.2, 6.2], [-45.8, 1.6, 6.0, 11.0, 5.8], [-46.2, 8.8, 6.6, 14.4, 6.0],
+    [46.1, -6.8, 6.2, 13.6, 6.0], [45.8, 1.2, 6.6, 18.8, 6.4], [46.2, 8.8, 6.0, 10.8, 5.8],
+    [-45.6, -24.2, 6.8, 12.4, 6.2], [-45.8, 24.4, 6.4, 15.0, 6.0],
+    [45.8, -24.4, 6.6, 17.2, 6.2], [46.0, 24.2, 6.2, 11.6, 6.0],
   ];
+  const storeGlass = new THREE.MeshStandardMaterial({ color: 0xb7d7ea, roughness: 0.22, metalness: 0.12 });
+  const awningMats = [0xc45b4a, 0x2f6f68, 0xd8a84e, 0x3d5f8a, 0x8a4f6d].map(
+    (color) => new THREE.MeshStandardMaterial({ color, roughness: 0.68 }),
+  );
   buildings.forEach((b, i) => {
     const [bx, bz, bw, bh, bd] = b;
-    // Keep every mass outside the room shell and the near street.
-    const outside = Math.abs(bx) > ROOM.maxX + 3.2 || Math.abs(bz) > ROOM.maxZ + 3.2;
-    if (!outside) return;
-    const map = facades[i % facades.length].clone();
-    map.repeat.set(Math.max(1.2, bw / 2.4), Math.max(1.4, bh / 3.6));
-    map.needsUpdate = true;
-    const mat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map,
-      roughness: 0.7,
-      metalness: 0.05,
-      emissive: 0x3a3020,
-      emissiveMap: map,
-      emissiveIntensity: 0.22,
-    });
-    addMesh(exterior, new THREE.BoxGeometry(bw, bh, bd), mat, bx, bh / 2 - 0.18, bz, { shadow: false });
-    // Stepped crown so silhouettes vary, plus rooftop equipment.
+    if (bw < 1) return;
+    const mat = facadeMats[i % facadeMats.length];
+    addMesh(exterior, new THREE.BoxGeometry(bw, bh, bd), mat, bx, bh / 2 - 0.16, bz, { shadow: false });
+    const faceZ = bz > 0 ? -1 : 1;
+    const faceX = bx > 0 ? -1 : 1;
+    const useZ = Math.abs(bz) >= Math.abs(bx);
+    const sx = useZ ? bx : bx + faceX * (bw / 2 + 0.04);
+    const sz = useZ ? bz + faceZ * (bd / 2 + 0.04) : bz;
+    addMesh(exterior, new THREE.BoxGeometry(useZ ? bw * 0.72 : 0.06, 1.35, useZ ? 0.06 : bd * 0.72), storeGlass, sx, 0.85, sz, { shadow: false });
+    addMesh(
+      exterior,
+      new THREE.BoxGeometry(useZ ? bw * 0.78 : 0.7, 0.08, useZ ? 0.7 : bd * 0.78),
+      awningMats[i % awningMats.length],
+      useZ ? bx : bx + faceX * (bw / 2 + 0.38),
+      1.7,
+      useZ ? bz + faceZ * (bd / 2 + 0.38) : bz,
+      { shadow: false },
+    );
+    addMesh(exterior, new THREE.BoxGeometry(bw + 0.16, 0.22, bd + 0.16), roofCaps[i % roofCaps.length], bx, bh - 0.02, bz, { shadow: false });
     if (i % 2 === 0) {
-      addMesh(exterior, new THREE.BoxGeometry(bw * 0.55, 1.1, bd * 0.55), mat, bx, bh + 0.35, bz, { shadow: false });
+      addMesh(exterior, new THREE.BoxGeometry(bw * 0.52, 1.15, bd * 0.52), mat, bx, bh + 0.42, bz, { shadow: false });
     }
-    addMesh(exterior, new THREE.BoxGeometry(bw + 0.14, 0.2, bd + 0.14), frameDark, bx, bh - 0.08, bz, { shadow: false });
     if (i % 3 === 0) {
-      addMesh(exterior, new THREE.BoxGeometry(1.15, 0.55, 0.82), metal, bx - bw * 0.18, bh + 0.28, bz, { shadow: false });
-      addMesh(exterior, new THREE.BoxGeometry(0.82, 0.42, 0.62), rackSteel, bx + bw * 0.16, bh + 0.2, bz + 0.25, { shadow: false });
+      addMesh(exterior, new THREE.BoxGeometry(1.15, 0.55, 0.82), metal, bx - bw * 0.18, bh + 0.32, bz, { shadow: false });
+      addMesh(exterior, new THREE.BoxGeometry(0.82, 0.42, 0.62), rackSteel, bx + bw * 0.16, bh + 0.24, bz + 0.25, { shadow: false });
     } else if (i % 3 === 1) {
-      addMesh(exterior, new THREE.CylinderGeometry(0.045, 0.045, 2.4, 6), metal, bx, bh + 1.15, bz, { shadow: false });
-      addMesh(exterior, new THREE.BoxGeometry(0.9, 0.06, 0.06), metal, bx, bh + 2.15, bz, { shadow: false });
+      addMesh(exterior, new THREE.CylinderGeometry(0.045, 0.045, 2.4, 6), metal, bx, bh + 1.2, bz, { shadow: false });
+      addMesh(exterior, new THREE.BoxGeometry(0.9, 0.06, 0.06), metal, bx, bh + 2.2, bz, { shadow: false });
     } else {
-      addMesh(exterior, new THREE.CylinderGeometry(0.62, 0.68, 1.05, 10), woodLight, bx, bh + 0.72, bz, { shadow: false });
-      addMesh(exterior, new THREE.ConeGeometry(0.74, 0.4, 10), frameDark, bx, bh + 1.4, bz, { shadow: false });
-      addMesh(exterior, new THREE.CylinderGeometry(0.06, 0.06, 0.85, 6), metal, bx, bh + 0.28, bz, { shadow: false });
+      addMesh(exterior, new THREE.CylinderGeometry(0.62, 0.68, 1.05, 10), woodLight, bx, bh + 0.78, bz, { shadow: false });
+      addMesh(exterior, new THREE.ConeGeometry(0.74, 0.4, 10), frameDark, bx, bh + 1.46, bz, { shadow: false });
     }
   });
 
-  // Foreground and midground park: trees and bushes between street and skyline.
+  // Corner parks and a plaza, with grass, paths, trees, and benches.
+  const parks = [[-26.6, -24.4], [26.6, 24.4], [-26.6, 24.4]];
+  for (const [px, pz] of parks) {
+    addMesh(exterior, new THREE.BoxGeometry(7.6, 0.05, 7.4), grass, px, -0.11, pz, { shadow: false });
+    addMesh(exterior, new THREE.BoxGeometry(1.1, 0.03, 6.6), pathMat, px, -0.08, pz, { shadow: false });
+    addMesh(exterior, new THREE.BoxGeometry(6.6, 0.03, 1.1), pathMat, px, -0.08, pz, { shadow: false });
+    addBench(exterior, px, pz - 2.4, 0);
+    addBench(exterior, px + 2.5, pz, Math.PI / 2);
+    addExteriorTree(exterior, px - 3.2, pz - 3.0, 1.25, 0);
+    addExteriorTree(exterior, px + 3.0, pz + 2.8, 1.15, 1);
+    addExteriorTree(exterior, px - 2.6, pz + 3.1, 1.05, 2);
+    addExteriorBush(exterior, px + 3.2, pz - 2.6, 1.05);
+    addExteriorBush(exterior, px - 3.4, pz + 1.4, 0.95);
+  }
+
   const trees = [
-    [-14.8, -13.6, 1.25, 0], [-11.2, -14.4, 0.95, 1], [-6.4, -13.8, 1.15, 2],
-    [-1.5, -14.6, 1.05, 0], [3.8, -13.7, 1.3, 1], [8.6, -14.5, 0.9, 2],
-    [13.4, -13.5, 1.2, 0], [-15.2, 13.8, 1.1, 1], [-9.4, 14.6, 1.25, 2],
-    [-3.6, 13.6, 0.92, 0], [2.2, 14.4, 1.18, 1], [7.8, 13.7, 1.05, 2],
-    [13.6, 14.5, 1.22, 0], [-14.6, -6.2, 1.05, 2], [-15.4, 2.4, 1.3, 0],
-    [-14.8, 8.6, 0.88, 1], [14.8, -5.4, 1.15, 1], [15.2, 3.2, 0.96, 2],
-    [14.6, 9.2, 1.28, 0], [-20.5, -14.8, 1.35, 1], [20.8, 14.2, 1.2, 2],
-    [-20.2, 15.4, 1.05, 0], [19.6, -15.2, 1.4, 1], [-7.5, -20.5, 0.85, 2],
-    [6.5, 20.8, 0.9, 0],
+    [-12.4, -11.3, 1.15, 0], [-6.2, -11.4, 1.02, 1], [6.4, -11.3, 1.18, 2], [12.6, -11.2, 1.05, 0],
+    [-12.2, 11.3, 1.1, 1], [6.6, 11.2, 1.2, 2], [12.5, 11.4, 1.0, 0],
+    [-14.7, -5.0, 1.05, 2], [-14.6, 5.2, 1.16, 0], [14.7, -4.6, 1.12, 1], [14.6, 5.4, 1.04, 2],
+    [-20.6, -20.4, 1.1, 0], [20.6, -20.2, 1.15, 1], [-20.4, 20.6, 1.08, 2], [20.5, 20.4, 1.2, 0],
+    [-31.4, -11.4, 1.05, 1], [31.5, 11.3, 1.1, 2], [-11.4, -30.6, 1.0, 0], [11.6, 30.5, 1.12, 1],
   ];
   for (const [tx, tz, sc, tone] of trees) addExteriorTree(exterior, tx, tz, sc, tone);
 
   const bushes = [
-    [-13.6, -12.6, 1.05], [-8.2, -12.8, 0.9], [-2.4, -12.5, 1.1], [4.6, -12.7, 0.85],
-    [10.4, -12.6, 1.0], [-12.8, 12.7, 0.95], [-5.5, 12.5, 1.05], [1.8, 12.8, 0.88],
-    [8.8, 12.6, 1.12], [-13.2, -2.2, 0.9], [-13.4, 5.4, 1.0], [13.3, -1.4, 0.92],
-    [13.5, 6.2, 1.08], [-18.4, -10.2, 1.15], [18.6, 10.4, 1.0],
+    [-4.2, -11.2, 0.9], [4.6, 11.3, 0.95], [-11.3, 4.2, 0.85], [11.2, -4.4, 0.9],
   ];
   for (const [bx, bz, sc] of bushes) addExteriorBush(exterior, bx, bz, sc);
 
-  const cloudMat = new THREE.MeshStandardMaterial({
-    color: 0xf7fbff,
-    roughness: 1,
-    metalness: 0,
+  // Streetlights, signals, and a couple of signs around the office block.
+  for (const [lx, lz] of [[-10, -11.6], [0, -11.6], [10, -11.6], [-10, 11.6], [-5.4, 11.6], [5.6, 11.6], [10, 11.6], [-14.6, -4], [-14.6, 4], [14.6, -4], [14.6, 4]]) {
+    addStreetlight(exterior, lx, lz);
+  }
+  addTrafficSignal(exterior, -15.2, -12.2, 0.4);
+  addTrafficSignal(exterior, 15.2, -12.2, -0.4);
+  addTrafficSignal(exterior, -15.2, 12.2, 2.6);
+  addTrafficSignal(exterior, 15.2, 12.2, -2.6);
+  const signMat = new THREE.MeshStandardMaterial({ color: 0xf2f0ea, roughness: 0.55 });
+  addMesh(exterior, new THREE.CylinderGeometry(0.035, 0.035, 1.8, 6), frameDark, 3.4, 0.9, 11.7, { shadow: false });
+  addMesh(exterior, new THREE.BoxGeometry(0.7, 0.42, 0.04), signMat, 3.4, 1.7, 11.7, { shadow: false });
+
+  // Parked cars along the curbs, plus a few that cruise the block.
+  const parked = [
+    [-8.5, 13.3, Math.PI / 2, 0xc45b4a], [-4.2, 13.3, Math.PI / 2, 0x3d6f9a],
+    [5.4, 13.3, Math.PI / 2, 0xe8e2d4], [9.6, -13.3, -Math.PI / 2, 0x2f6f68],
+    [-16.4, -3.2, 0, 0xd8a84e], [16.4, 4.4, Math.PI, 0x6d5a8a],
+  ];
+  for (const [cx, cz, yaw, color] of parked) addCar(exterior, cx, cz, yaw, color);
+
+  const movers = [
+    { mesh: addCar(exterior, -6, 15.4, Math.PI / 2, 0x3a7d76), axis: "x", min: -14, max: 14, fixed: 15.4, speed: 3.2, dir: 1 },
+    { mesh: addCar(exterior, 8, -15.4, -Math.PI / 2, 0xc46a3a), axis: "x", min: -14, max: 14, fixed: -15.4, speed: 2.7, dir: -1 },
+    { mesh: addCar(exterior, 18.4, -4, 0, 0x4d6f9c), axis: "z", min: -10, max: 10, fixed: 18.4, speed: 2.9, dir: 1 },
+    { mesh: addCar(exterior, -18.4, 3, Math.PI, 0xd9c27a), axis: "z", min: -10, max: 10, fixed: -18.4, speed: 3.1, dir: -1 },
+  ];
+
+  const cloudMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
     transparent: true,
-    opacity: 0.9,
+    opacity: 0.96,
   });
+  const cloudGeo = new THREE.SphereGeometry(1, 10, 8);
   const clouds = [
-    [-12, 11.2, -24, 3.4], [-3, 12.4, -26, 4.2], [7, 10.6, -23, 3.6], [15, 12.0, -25, 3.0],
-    [-14, 11.6, 24, 3.8], [2, 10.8, 26, 4.4], [12, 12.2, 23, 3.3],
-    [-24, 11.4, -4, 3.6], [24, 12.0, 5, 4.0], [-8, 13.6, -32, 4.6],
-    [9, 13.0, 33, 3.9], [0, 12.8, -20, 2.8],
+    [-42, 30, -58, 5.2], [-16, 34, -64, 5.8], [18, 31, -60, 5.4], [44, 33, -46, 4.8],
+    [-54, 32, 2, 5.5], [56, 30, -12, 5.6], [-26, 35, 62, 5.0], [28, 32, 64, 5.9],
+    [-6, 37, -34, 4.4], [34, 34, 32, 4.8], [-32, 29, 30, 4.6], [10, 36, 16, 4.2],
+    [-62, 31, -26, 4.7], [64, 33, 20, 5.0],
   ];
   for (const [cx, cy, cz, s] of clouds) {
-    const puff = addMesh(exterior, new THREE.SphereGeometry(1.1, 8, 6), cloudMat, cx, cy, cz, { shadow: false });
-    puff.scale.set(s, s * 0.38, s * 0.72);
-    const puffB = addMesh(exterior, new THREE.SphereGeometry(0.8, 8, 6), cloudMat, cx + s * 0.45, cy - 0.15, cz + 0.3, { shadow: false });
-    puffB.scale.set(s * 0.7, s * 0.28, s * 0.55);
+    const puffs = [
+      [0, 0, 0, 1.05, 0.78, 0.92],
+      [0.62, -0.08, 0.12, 0.78, 0.62, 0.7],
+      [-0.58, -0.04, -0.1, 0.72, 0.58, 0.66],
+      [0.18, 0.28, -0.16, 0.64, 0.52, 0.58],
+      [-0.16, 0.18, 0.28, 0.58, 0.48, 0.54],
+    ];
+    for (const [ox, oy, oz, sx, sy, sz] of puffs) {
+      const puff = addMesh(exterior, cloudGeo, cloudMat, cx + ox * s, cy + oy * s, cz + oz * s, { shadow: false });
+      puff.scale.set(s * sx, s * sy, s * sz);
+    }
   }
+
+  return movers;
 }
 
 /**
@@ -1623,7 +1954,8 @@ export function createOffice(scene) {
   room.add(east);
   buildWindowWallZ(east, 0, wallH, roomD, thick, glassMat, -1);
 
-  buildExterior(scene);
+  const shell = buildBuildingShell(scene);
+  const movers = buildExterior(scene) || [];
 
   // Baseboards on all four walls
   addMesh(room, new THREE.BoxGeometry(roomW - 0.2, 0.11, 0.06), trimMat, roomCX, 0.055, ROOM.minZ + thick + 0.02, { shadow: false });
@@ -1631,7 +1963,7 @@ export function createOffice(scene) {
   addMesh(room, new THREE.BoxGeometry(0.06, 0.11, roomD - 0.2), trimMat, ROOM.minX + thick + 0.02, 0.055, roomCZ, { shadow: false });
   addMesh(room, new THREE.BoxGeometry(0.06, 0.11, roomD - 0.2), trimMat, ROOM.maxX - thick - 0.02, 0.055, roomCZ, { shadow: false });
 
-  buildCeiling(room);
+  const ceiling = buildCeiling(room);
   buildSouthDoor(room);
   buildEastDecor(room);
 
@@ -1686,7 +2018,10 @@ export function createOffice(scene) {
   addLights(scene);
 
   // Subtle ambient animation hook (blinking server rack LEDs + wall clock hands)
+  let lastTick = 0;
   slots.tick = (time) => {
+    const dt = lastTick ? Math.min(0.05, Math.max(0, time - lastTick)) : 0.016;
+    lastTick = time;
     for (const led of serverLeds) {
       const pulse = Math.sin(time * led.speed + led.phase);
       led.mat.emissiveIntensity = pulse > 0.15 ? 1.6 : 0.25;
@@ -1694,6 +2029,22 @@ export function createOffice(scene) {
     clockHands.minHand.rotation.z = -time * 0.04;
     clockHands.hourHand.rotation.z = -1.8 - time * 0.0033;
     tickSteam(steam, time);
+    for (const car of movers) {
+      if (car.axis === "x") {
+        car.mesh.position.x += car.dir * car.speed * dt;
+        if (car.mesh.position.x > car.max) car.mesh.position.x = car.min;
+        if (car.mesh.position.x < car.min) car.mesh.position.x = car.max;
+      } else {
+        car.mesh.position.z += car.dir * car.speed * dt;
+        if (car.mesh.position.z > car.max) car.mesh.position.z = car.min;
+        if (car.mesh.position.z < car.min) car.mesh.position.z = car.max;
+      }
+    }
+  };
+
+  slots.setCutaway = (hidden) => {
+    ceiling.visible = !hidden;
+    shell.roof.visible = !hidden;
   };
 
   slots.hangoutSpots = HANGOUT_SPOTS.map((spot) => ({ ...spot }));
