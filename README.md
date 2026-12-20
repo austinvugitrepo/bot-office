@@ -1,119 +1,60 @@
 # Bot Office
 
-A static page where you can watch the bots at their desks. Three.js is vendored under `vendor/three/` — there is no bundler and no backend. Any static file server is enough.
+A live 3D virtual office where you can watch your AI bots working at their desks, explore the surrounding 3D city, and walk around as Austin. Built with vendored Three.js (`vendor/three/`, zero bundler or backend required) and packaged for Android via Capacitor 6.
 
-## Run
+## Highlights (v1.6)
 
-From this directory:
+- **Live Bot Status Feed:** Polls a public GitHub Gist (`api.github.com` with `ETag` / `304 Not Modified` caching and raw fallback) every 5 seconds, backed by a background watcher daemon (`scripts/watch-status.mjs`) and CLI heartbeat helper (`scripts/set-status.mjs`).
+- **2×5 Cubicle Office & Surrounding 3D City:** Ten straight, axis-aligned desks and cubicles inside an enclosed office building surrounded by city blocks, streets, crosswalks, lane-centered moving traffic, parks, trees, and streetlights.
+- **Real-Time Local Day/Night Cycle:** Follows your local clock (`new Date()`) across dawn, midday, sunset, and starry night, with a visible Sun, Moon, stars, glowing streetlights, warmly lit city windows, and a warmly lit office interior at night. Pass `?hour=<0..24>` in the URL to preview any time of day.
+- **Walk Mode:** Toggle between **Overhead** and **Walk** mode to step into the world as Austin outside the open front doors, stroll through the city sidewalks and streets, and walk right inside the Bot Office (the roof and ceiling automatically hide indoors). Supports desktop **WASD / arrow keys + mouse-drag look** and mobile **virtual joystick + touch-drag look**.
+- **Clean Roster HUD:** Displays each bot's avatar, role, live status dot (green = working, amber = idle, gray = away), current task, and last-updated time. Working bots show floating task bubbles; idle bots show clean name labels only.
+
+## Run Locally
+
+From the repository root:
 
 ```bash
 python3 -m http.server 8080
 ```
 
-Open `http://localhost:8080`. Drag to orbit, scroll or pinch to zoom, right-drag or two-finger drag to pan. The camera stays above the floor. **Recenter** (in the panel) frames the occupied desks again.
+Open `http://localhost:8080` in your browser (`file://` will not load ES modules reliably).
 
-`file://` will not load the ES modules reliably. Use a static server.
+- **Overhead controls:** Drag to orbit, scroll or pinch to zoom freely (from desk close-up out to the city skyline), right-drag or two-finger drag to pan, and click **Recenter** to re-frame the office.
+- **Walk controls:** Click **Walk** in the top panel, move with **WASD / arrow keys** (or the on-screen joystick on touchscreens), drag to look around, and click **Overhead** to return to the overview camera.
 
-## What's on screen
+## Live Status Feed & Watcher
 
-The office is a cutaway floor: ten desks in two rows of five, chairs, monitors, a rug, plants, lamps, a bookshelf, and a water cooler. Bots sit in the front row nearest the camera, packed from the middle outward so the occupied chairs stay next to each other. Extra bots spill into the row behind, the same way. Empty desks stay empty. There are ten chairs — further bots still show in the panel, but they don't get a seat.
+By default, the app polls the public live status Gist configured in `js/settings.js`. Click the gear icon in the HUD to set a custom HTTPS `status.json` URL (stored in `localStorage` under `botOffice.statusUrl`) or leave it blank to use the bundled `./status.json`.
 
-The camera starts close on whoever is actually seated (their desks, plus the space above them where the bots, name tags, and speech bubbles float). On a phone it aims that cluster into the area above the bottom sheet. Move the camera yourself and it stops reframing; Recenter turns that back on. Resize and roster changes also reframe, until you have taken over the camera.
-
-The panel lists each bot: avatar, name, role, a state dot, the task, and when it last changed. Tap a row to move the camera onto that bot. States: green is working, amber is idle, gray is away.
-
-On a wide screen the panel sits at the top-left. On a phone it is a bottom sheet. **Hide** (or the handle) collapses it to a small handle so the office fills the screen; tap the handle to open it again.
-
-## Status source
-
-The gear opens **Status URL**. Leave it blank to use the bundled `./status.json`. A saved URL is kept in `localStorage` under `botOffice.statusUrl`. Save stores it, Reset clears it.
-
-The page polls every 5 seconds. Each request adds a cache-busting `t` parameter, uses `cache: "no-store"`, and gives up after 4 seconds. The payload can be a plain array or `{"bots":[...]}`.
-
-If the saved URL fails, the page uses bundled `./status.json`. If that fails too, it shows the built-in demo roster (Grok and Coder) and a small **offline - showing demo data** line. The panel names the source: `Live: <host>`, `Bundled`, or `Demo data`, plus the time of the last successful fetch.
-
-A stable status URL is an HTTPS endpoint that serves that JSON and sends this response header so the page (on another origin) can read it:
-
-```
-Access-Control-Allow-Origin: *
-```
-
-Without that header the browser blocks the response, the URL counts as failed, and the page falls back as above.
-
-## status.json
-
-An array of flat objects at the repo root, or the same objects under a `bots` key:
-
-```json
-{
-  "id": "grok",
-  "name": "Grok",
-  "role": "Personal Assistant",
-  "avatar": "assets/avatars/grok.png",
-  "state": "working",
-  "task": "Building the Bot Office with Grok Build",
-  "updatedAt": "2026-12-17T15:09:00Z"
-}
-```
-
-`state` is `working`, `idle`, or `away`.
-
-- **working** — typing, the monitor glows, a speech bubble shows the task
-- **idle** — a quiet breathing bob, monitor dim
-- **away** — the chair is empty, a small "away" tag, monitor off
-
-If an avatar file is missing, the bot wears a colored initials face and the page retries the image every 15 seconds.
-
-## Adding more bots
-
-Drop a picture at `assets/avatars/<id>.png` (a square PNG works best; transparency is fine) and run the helper from anywhere:
+To manually set a bot's live heartbeat from the command line:
 
 ```bash
-bin/office-status <id> <state> "<task>" --name "Display Name" --role "Role"
+node scripts/set-status.mjs <botId> <working|idle|away> "<task>" [minutes]
 ```
 
-The helper edits `status.json` next to itself (not your current directory), sets `updatedAt` to the current UTC time, writes the file atomically, and prints the updated entry. It accepts either a JSON array or `{"bots":[...]}` and keeps whichever shape the file already has. Pass `--name` and `--role` when you add someone; if you leave `--name` off, the name defaults to the id. Later calls with the same id update state, task, and timestamp, and only change the name or role when you pass those flags.
+## Android APK (Capacitor 6)
 
-List whoever is in the file (tab-separated id, state, task):
+The Android project lives under `android/` (application ID `com.austinvu.botoffice`, currently `v1.6` / `versionCode 7`). Build the web bundle with:
 
 ```bash
-bin/office-status --list
+bash scripts/build-web.sh
 ```
 
-Suggested roster:
+Then sync and assemble with Capacitor and Gradle (`npx cap sync android && cd android && ./gradlew assembleDebug`).
 
-| Bot | id | Example |
-| --- | --- | --- |
-| Job Hunter | `job-hunter` | `bin/office-status job-hunter working "Scanning listings" --name "Job Hunter" --role "Job Hunter"` |
-| Deals Finder | `deals-finder` | `bin/office-status deals-finder idle "Watching prices" --name "Deals Finder" --role "Deals Finder"` |
-| Google Guy | `google-guy` | `bin/office-status google-guy working "Checking the docs" --name "Google Guy" --role "Research"` |
-| Tutor | `tutor` | `bin/office-status tutor idle "Waiting for a question" --name "Tutor" --role "Tutor"` |
-| Writer | `writer` | `bin/office-status writer working "Drafting the notes" --name "Writer" --role "Writer"` |
-| Doomscroller | `doomscroller` | `bin/office-status doomscroller away "Out scrolling" --name "Doomscroller" --role "Doomscroller"` |
-| System Admin | `system-admin` | `bin/office-status system-admin working "Checking the logs" --name "System Admin" --role "System Admin"` |
+## Repository Layout
 
-Put the matching image at `assets/avatars/job-hunter.png` (and so on) before or after the command. The face swaps in on its own once the file is there.
-
-Change someone who is already in the file without touching the name:
-
-```bash
-bin/office-status coder working "Tightening the desk spacing"
-```
-
-`state` must be `working`, `idle`, or `away`. Anything else is rejected and `status.json` is left alone.
-
-## Layout
-
-- `index.html` — import map for the vendored Three.js build
-- `js/main.js` — renderer, orbit controls, desk assignment, resize, animation, polling
-- `js/camera.js` — framing the occupied desks
-- `js/office.js` — room and desk slots
-- `js/characters.js` — bot rigs, faces, bubbles, monitor glow
-- `js/hud.js` — the roster overlay, Recenter, and the status URL field
-- `js/status.js` — fetch, fallback, and diff
-- `js/settings.js` — `localStorage` key `botOffice.statusUrl`
-- `js/demo-data.js` — roster used when every fetch fails
-- `bin/office-status` — the helper above
-- `vendor/three/` — `three@0.170.0` (`three.module.js` and `OrbitControls.js`)
-
-Orbit, lighting, and the seated pose are all in those modules. Proportions and motion are deliberately simple so they can be restyled without touching the data flow.
+- `index.html` — entry point and import map for vendored Three.js
+- `css/style.css` — desktop/mobile HUD, Walk mode joystick, and responsive styles
+- `js/main.js` — renderer, animation loop, camera modes, and status polling
+- `js/office.js` — 3D office interior, 2×5 cubicles, exterior city, traffic, and Sun/Moon day/night cycle
+- `js/walk.js` — Austin player avatar, third-person follow camera, collisions, and keyboard/joystick controls
+- `js/characters.js` — bot rigs, avatars, animations, working bubbles, and monitor glow
+- `js/camera.js` — overhead orbit camera and automatic desk framing
+- `js/hud.js` — roster panel, Walk/Overhead toggle, Recenter, and Status URL settings
+- `js/life.js` — ambient office life and roaming paths
+- `js/status.js` & `js/settings.js` — live Gist polling (`ETag`/304), fallback chain, and persisted settings
+- `scripts/watch-status.mjs` & `scripts/set-status.mjs` — live status watcher daemon and heartbeat CLI
+- `vendor/three/` — vendored `three@0.170.0` (`three.module.js` and `OrbitControls.js`)
+- `android/` — Capacitor 6 Android project
