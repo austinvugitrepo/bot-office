@@ -399,11 +399,11 @@ export function solveOfficeFrame(viewport, direction) {
   const narrow = width <= SHEET_MAX_WIDTH;
 
   const lookTarget = narrow
-    ? new THREE.Vector3(0.15, 0.85, -0.7)
-    : new THREE.Vector3(-0.15, 1.45, -1.15);
+    ? new THREE.Vector3(0.15, 0.7, 0.55)
+    : new THREE.Vector3(0.15, 0.85, 0.7);
   const position = narrow
-    ? new THREE.Vector3(-9.8, 8.1, 7.4)
-    : new THREE.Vector3(0.05, 7.62, 7.72);
+    ? new THREE.Vector3(-8.2, 8.28, 8.55)
+    : new THREE.Vector3(0.2, 8.34, 8.96);
 
   if (direction && direction.lengthSq() > 1e-8) {
     const dir = direction.clone().normalize();

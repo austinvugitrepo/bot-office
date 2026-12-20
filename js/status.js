@@ -16,7 +16,7 @@
  * cache-busted, sent with cache: "no-store", and aborted after 4 seconds.
  */
 
-import { DEMO_BOTS } from "./demo-data.js";
+import { ARTIST_BOT, DEMO_BOTS } from "./demo-data.js";
 
 const BUNDLED_URL = new URL("../status.json", import.meta.url);
 const TIMEOUT_MS = 4000;
@@ -40,6 +40,17 @@ export function parseStatus(data) {
     throw new Error("status must be an array or {bots: [...]}");
   }
   return list.filter((bot) => bot && typeof bot === "object" && bot.id != null);
+}
+
+/**
+ * The live gist still lists the original ten bots. Keep Artist on the roster
+ * until that feed includes an artist entry of its own.
+ * @param {object[]} bots
+ * @returns {object[]}
+ */
+export function withArtist(bots) {
+  if (bots.some((bot) => String(bot.id) === "artist")) return bots;
+  return bots.concat([{ ...ARTIST_BOT }]);
 }
 
 function hostOf(url) {
@@ -174,7 +185,7 @@ export async function loadStatus(configuredUrl) {
     const gist = gistApiTarget(remote);
     if (gist) {
       try {
-        const bots = await fetchGistApi(gist);
+        const bots = withArtist(await fetchGistApi(gist));
         return {
           bots,
           source: { kind: "live", host: "api.github.com" },
@@ -185,7 +196,7 @@ export async function loadStatus(configuredUrl) {
       }
     }
     try {
-      const bots = await fetchStatusAt(remote);
+      const bots = withArtist(await fetchStatusAt(remote));
       return {
         bots,
         source: { kind: "live", host: hostOf(remote) },
@@ -196,7 +207,7 @@ export async function loadStatus(configuredUrl) {
     }
   }
   try {
-    const bots = await fetchStatusAt(BUNDLED_URL.href);
+    const bots = withArtist(await fetchStatusAt(BUNDLED_URL.href));
     return {
       bots,
       source: { kind: "bundled", remoteFailed: Boolean(remote) },
@@ -204,7 +215,7 @@ export async function loadStatus(configuredUrl) {
     };
   } catch {
     return {
-      bots: DEMO_BOTS.map((bot) => ({ ...bot })),
+      bots: withArtist(DEMO_BOTS.map((bot) => ({ ...bot }))),
       source: { kind: "demo", remoteFailed: Boolean(remote) },
       fetchedAt: null,
     };

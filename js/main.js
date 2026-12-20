@@ -96,8 +96,21 @@ function orderSeats(deskSlots) {
   return order;
 }
 
-function nextFree() {
-  for (const index of seatOrder) {
+function artSeat() {
+  return slots.findIndex((slot) => slot.art);
+}
+
+function regularSeats() {
+  return seatOrder.filter((index) => !slots[index].art);
+}
+
+function nextFree(bot) {
+  if (bot && bot.id === "artist") {
+    const art = artSeat();
+    if (art >= 0 && occupied[art] == null) return art;
+    return -1;
+  }
+  for (const index of regularSeats()) {
     if (occupied[index] == null) return index;
   }
   return -1;
@@ -105,10 +118,15 @@ function nextFree() {
 
 function hasGap() {
   let seenEmpty = false;
-  for (const index of seatOrder) {
+  for (const index of regularSeats()) {
     if (occupied[index] == null) seenEmpty = true;
     else if (seenEmpty) return true;
   }
+  const art = artSeat();
+  if (art < 0) return false;
+  const artist = byId.get("artist");
+  if (occupied[art] && occupied[art] !== artist) return true;
+  if (artist && occupied[art] !== artist) return true;
   return false;
 }
 
@@ -226,7 +244,7 @@ function resize() {
 
 function spawn(bot) {
   if (byId.has(bot.id)) return;
-  const index = nextFree();
+  const index = nextFree(bot);
   if (index < 0) {
     byId.set(bot.id, null);
     return;
@@ -263,9 +281,14 @@ function despawn(id) {
  * is on the wrong chair is disposed and created again on the free seat.
  */
 function compact(bots) {
-  const seated = bots.slice(0, seatOrder.length);
+  const artist = bots.find((bot) => bot.id === "artist") || null;
+  const others = bots.filter((bot) => bot.id !== "artist");
+  const regular = regularSeats();
+  const seated = others.slice(0, regular.length);
   const want = new Map();
-  seated.forEach((bot, i) => want.set(bot.id, seatOrder[i]));
+  seated.forEach((bot, i) => want.set(bot.id, regular[i]));
+  const art = artSeat();
+  if (artist && art >= 0) want.set(artist.id, art);
 
   for (const [id, character] of [...byId.entries()]) {
     const slot = want.get(id);
@@ -276,15 +299,16 @@ function compact(bots) {
     const index = character ? occupied.indexOf(character) : -1;
     if (index !== slot) despawn(id);
   }
-  for (const bot of seated) {
+  const roster = artist ? seated.concat([artist]) : seated;
+  for (const bot of roster) {
     if (!byId.has(bot.id)) spawn(bot);
     else refresh(bot);
   }
-  for (const bot of bots.slice(seatOrder.length)) {
+  for (const bot of others.slice(regular.length)) {
     if (byId.get(bot.id)) despawn(bot.id);
     if (!byId.has(bot.id)) byId.set(bot.id, null);
   }
-  for (const bot of seated) life.setState(bot.id, bot.state);
+  for (const bot of roster) life.setState(bot.id, bot.state);
 }
 
 const focusPoint = new THREE.Vector3();
@@ -325,6 +349,7 @@ function setWalkMode(on) {
   walkControls.resetLook();
   controls.enabled = !on;
   slots.setDoors?.(false);
+  slots.setDoorLeavesVisible?.(true);
   hud.setWalk(on);
   if (!on) {
     autoFrame = true;
@@ -426,6 +451,7 @@ function animate() {
     const input = walkControls.sample();
     walker.update(rawDt, input);
     slots.setDoors?.(walker.nearDoor());
+    slots.setDoorLeavesVisible?.(!walker.nearDoor());
     walker.followCamera(camera, controls, input);
   }
   for (const character of occupied) {

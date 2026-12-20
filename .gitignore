@@ -10,3 +10,4 @@ android/local.properties
 android/app/src/main/assets/public/
 release/*.apk
 .gist-id
+public/

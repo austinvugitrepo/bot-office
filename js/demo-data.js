@@ -3,6 +3,16 @@
  * Same shape as a status.json entry: id, name, role, avatar, state, task, updatedAt.
  */
 
+export const ARTIST_BOT = {
+  id: "artist",
+  name: "Artist",
+  role: "Visual Art & Design",
+  avatar: "assets/avatars/artist.png",
+  state: "working",
+  task: "Sketching the Bot Office mural",
+  updatedAt: "2026-12-20T21:00:00Z",
+};
+
 export const DEMO_BOTS = [
   {
     id: "grok",
@@ -94,4 +104,5 @@ export const DEMO_BOTS = [
     task: "Wiring live GitHub feed and APK build",
     updatedAt: "2026-12-17T17:19:00Z",
   },
+  { ...ARTIST_BOT },
 ];

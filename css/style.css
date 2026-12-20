@@ -242,7 +242,7 @@ body {
   background: transparent;
   border: 0;
   border-top: 1px solid var(--line);
-  padding: 10px 12px;
+  padding: 7px 12px;
   cursor: pointer;
   font: inherit;
   font-size: var(--hud-font);
@@ -254,8 +254,8 @@ body {
 }
 
 .avatar {
-  width: 38px;
-  height: 38px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
   object-fit: cover;
   background: #6b6258;

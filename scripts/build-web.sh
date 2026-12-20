@@ -1,5 +1,6 @@
 #!/bin/sh
-# Bundle the static Three.js site into a fresh app-web/ folder.
+# Build the static Bot Office site into public/ for hosted serving.
+# Also writes the bundled app-web/ folder used by local previews.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -9,6 +10,13 @@ if [ ! -d node_modules/three ] || [ ! -d node_modules/esbuild ]; then
   npm install
 fi
 
+# Hosted output: the runnable v1.7 site, including vendored Three.js.
+rm -rf public
+mkdir -p public
+cp index.html status.json public/
+cp -R css js assets vendor public/
+
+# Local bundled preview.
 rm -rf app-web
 mkdir -p app-web/js app-web/css app-web/assets
 
@@ -20,7 +28,7 @@ npx esbuild js/main.js \
   --legal-comments=none \
   --outfile=app-web/js/app.js
 
-# Source index uses an import map + js/main.js. The shipped page loads the bundle.
+# Source index uses an import map + js/main.js. The bundled page loads app.js.
 awk '
   /<script type="importmap">/ { skip=1 }
   skip { if (/<\/script>/) skip=0; next }
@@ -34,4 +42,4 @@ awk '
 cp status.json app-web/
 cp css/style.css app-web/css/
 cp -R assets/. app-web/assets/
-echo "Built app-web/ (bundled Three.js)"
+echo "Built public/ and app-web/"

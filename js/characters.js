@@ -886,6 +886,46 @@ function makeAssistantCoder() {
   return { group, materials, baseRadius: 0.34 };
 }
 
+function makeArtist() {
+  const group = new THREE.Group();
+  group.name = "avatar-artist";
+  const materials = [];
+  const bodyMat = glossyBody(0x7c3aed);
+  materials.push(bodyMat);
+  // Soft diamond, matching the HUD blob and distinct from the squircles.
+  const diamond = [
+    new THREE.Vector2(0, 0.4),
+    new THREE.Vector2(0.32, 0),
+    new THREE.Vector2(0, -0.4),
+    new THREE.Vector2(-0.32, 0),
+  ];
+  const geo = extrudeShape(roundedPolygon(diamond, 0.12), 0.28, 0.055, 8);
+  fitGeometry(geo, 0.62, 0.72, 0.48, true);
+  group.add(new THREE.Mesh(geo, bodyMat));
+
+  // Small paintbrush tucked at the right shoulder so the rig reads as an artist.
+  const handleMat = new THREE.MeshStandardMaterial({ color: 0x8d5a32, roughness: 0.62, metalness: 0.04 });
+  const ferruleMat = new THREE.MeshStandardMaterial({ color: 0xd8a84e, roughness: 0.32, metalness: 0.7 });
+  const bristleMat = new THREE.MeshStandardMaterial({ color: 0xff7a45, roughness: 0.55, metalness: 0.02 });
+  materials.push(handleMat, ferruleMat, bristleMat);
+  const brush = new THREE.Group();
+  brush.position.set(0.28, 0.16, 0.08);
+  brush.rotation.z = -0.7;
+  brush.rotation.x = 0.25;
+  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, 0.22, 8), handleMat);
+  brush.add(handle);
+  const ferrule = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.018, 0.04, 8), ferruleMat);
+  ferrule.position.y = 0.12;
+  brush.add(ferrule);
+  const bristles = new THREE.Mesh(new THREE.ConeGeometry(0.024, 0.07, 8), bristleMat);
+  bristles.position.y = 0.17;
+  brush.add(bristles);
+  group.add(brush);
+
+  addFrontEyes(group, materials, [-0.1, 0.1], 0.02);
+  return { group, materials, baseRadius: 0.34 };
+}
+
 const MODELS = {
   grok: makeGrok,
   coder: makeCoder,
@@ -897,6 +937,7 @@ const MODELS = {
   doomscroller: makeDoomscroller,
   "system-admin": makeSystemAdmin,
   "assistant-coder": makeAssistantCoder,
+  artist: makeArtist,
 };
 
 function buildModel(bot) {

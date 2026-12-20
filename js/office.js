@@ -11,9 +11,10 @@ import * as THREE from "three";
  *     bots face their monitors; each desk is wrapped in a 3-sided cubicle
  *     whose open side is the chair / entry side (local +Z).
  *
- * createOffice(scene) adds the room and returns 10 desk slots:
+ * createOffice(scene) adds the room and returns 11 desk slots:
  *   { position, rotation, monitorScreenMesh, entry, desk }
  * Also attaches slots.tick(time), slots.hangoutSpots, and slots.nav.
+ * The 11th slot is Artist's art desk, south of the east column.
  */
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -35,8 +36,20 @@ export const ROOM = {
 export const DESK_YAW = Math.PI;
 export const COL_X = [-7.4, -3.7, 0, 3.7, 7.4];
 export const ROW_Z = [-3.6, 2.4];
+// Artist sits on the east column, south of the front row. Same yaw as the
+// other desks, so the open side faces the south lane and the door lane at x=0 stays clear.
+export const ARTIST_DESK = { x: 7.4, z: 6.3 };
 export const SEAT_Z = 0.48; // chair / bot origin in desk-local space (+Z is behind the desktop)
 export const CUBICLE_ENTRY_Z = 1.55; // desk-local +Z, just outside the open side
+
+export function deskPositions() {
+  const spots = [];
+  for (const z of ROW_Z) {
+    for (const x of COL_X) spots.push({ x, z });
+  }
+  spots.push({ x: ARTIST_DESK.x, z: ARTIST_DESK.z });
+  return spots;
+}
 
 const CUB_HALF_W = 0.9;
 const CUB_BACK = -0.94;
@@ -118,6 +131,22 @@ const mugPalette = [0xc95a46, 0x3c7d76, 0xdfb045, 0x4b6ea8, 0xe8e2d8, 0x8f5da8].
 );
 const notebookPalette = [0xd65b4a, 0x3d7f78, 0xe0b955, 0x466b9e, 0x7c5c9e].map(
   (color) => new THREE.MeshStandardMaterial({ color, roughness: 0.72, metalness: 0 }),
+);
+const tabletBody = new THREE.MeshStandardMaterial({ color: 0x1c2128, roughness: 0.38, metalness: 0.22 });
+const tabletScreen = new THREE.MeshStandardMaterial({
+  color: 0xf4e7ff,
+  emissive: 0xc084fc,
+  emissiveIntensity: 0.55,
+  roughness: 0.28,
+  metalness: 0.04,
+});
+const stylusMat = new THREE.MeshStandardMaterial({ color: 0x2a2430, roughness: 0.4, metalness: 0.18 });
+const paletteWood = new THREE.MeshStandardMaterial({ color: 0xc99562, roughness: 0.7, metalness: 0.02 });
+const brushCup = new THREE.MeshStandardMaterial({ color: 0xf3efe6, roughness: 0.42, metalness: 0.04 });
+const easelWood = new THREE.MeshStandardMaterial({ color: 0x8d5a32, roughness: 0.68, metalness: 0.03 });
+const canvasMat = new THREE.MeshStandardMaterial({ color: 0xf7f1e4, roughness: 0.86, metalness: 0 });
+const paintDabs = [0xe23d6f, 0x7c3aed, 0xff7a45, 0x2f9e8f, 0xf2c14e, 0x3d6fd8].map(
+  (color) => new THREE.MeshStandardMaterial({ color, roughness: 0.46, metalness: 0.02 }),
 );
 const stickyMat = new THREE.MeshStandardMaterial({ color: 0xf7e36b, roughness: 0.85, metalness: 0 });
 const corkMat = new THREE.MeshStandardMaterial({ color: 0xc4a574, roughness: 0.92, metalness: 0 });
@@ -507,6 +536,41 @@ function buildMiniSucculent(parent, x, z) {
   addMesh(parent, new THREE.SphereGeometry(0.034, 7, 6), leaf, x + 0.025, 0.885, z + 0.015, { shadow: false });
 }
 
+function buildArtDesk(desk) {
+  // Drawing tablet and stylus, left of the keyboard.
+  const tablet = addMesh(desk, new THREE.BoxGeometry(0.28, 0.016, 0.2), tabletBody, -0.46, 0.786, 0.02, { shadow: false });
+  tablet.rotation.y = 0.12;
+  addMesh(desk, new THREE.BoxGeometry(0.24, 0.004, 0.16), tabletScreen, -0.46, 0.796, 0.02, { shadow: false }).rotation.y = 0.12;
+  const stylus = addMesh(desk, new THREE.CylinderGeometry(0.008, 0.008, 0.16, 8), stylusMat, -0.3, 0.792, 0.08, { shadow: false });
+  stylus.rotation.z = Math.PI / 2;
+  stylus.rotation.y = 0.4;
+
+  // Paint palette with color dabs, and a cup of brushes.
+  const palette = addMesh(desk, new THREE.CylinderGeometry(0.11, 0.11, 0.014, 16), paletteWood, 0.42, 0.784, 0.04, { shadow: false });
+  palette.scale.z = 0.78;
+  const dabs = [[-0.04, -0.03], [0.03, -0.035], [0.05, 0.015], [-0.01, 0.035], [-0.05, 0.02], [0.015, 0.0]];
+  dabs.forEach(([dx, dz], i) => {
+    addMesh(desk, new THREE.SphereGeometry(0.018, 8, 6), paintDabs[i], 0.42 + dx, 0.796, 0.04 + dz, { shadow: false });
+  });
+  addMesh(desk, new THREE.CylinderGeometry(0.038, 0.034, 0.07, 10), brushCup, 0.52, 0.812, -0.22, { shadow: false });
+  [[-0.012, 0.18, 0], [0.01, -0.12, 2], [0.0, 0.04, 4]].forEach(([bx, tilt, dab]) => {
+    const brush = addMesh(desk, new THREE.CylinderGeometry(0.006, 0.005, 0.16, 6), easelWood, 0.52 + bx, 0.9, -0.22, { shadow: false });
+    brush.rotation.z = tilt;
+    addMesh(desk, new THREE.SphereGeometry(0.012, 6, 5), paintDabs[dab], 0.52 + bx, 0.98, -0.22, { shadow: false });
+  });
+
+  // Mini tabletop easel with a small canvas, and a strip of color swatches.
+  addMesh(desk, new THREE.BoxGeometry(0.018, 0.22, 0.018), easelWood, -0.5, 0.88, -0.32, { shadow: false });
+  addMesh(desk, new THREE.BoxGeometry(0.018, 0.22, 0.018), easelWood, -0.38, 0.88, -0.32, { shadow: false });
+  const canvas = addMesh(desk, new THREE.BoxGeometry(0.16, 0.13, 0.012), canvasMat, -0.44, 0.9, -0.3, { shadow: false });
+  canvas.rotation.x = -0.18;
+  addMesh(desk, new THREE.BoxGeometry(0.07, 0.04, 0.004), paintDabs[1], -0.46, 0.91, -0.292, { shadow: false });
+  addMesh(desk, new THREE.BoxGeometry(0.05, 0.03, 0.004), paintDabs[2], -0.41, 0.88, -0.292, { shadow: false });
+  for (let i = 0; i < 5; i++) {
+    addMesh(desk, new THREE.BoxGeometry(0.034, 0.008, 0.05), paintDabs[i], -0.08 + i * 0.04, 0.782, 0.16, { shadow: false });
+  }
+}
+
 function buildNotebookStack(parent, x, z, colorIdx) {
   const mat1 = notebookPalette[colorIdx % notebookPalette.length];
   const mat2 = notebookPalette[(colorIdx + 2) % notebookPalette.length];
@@ -556,7 +620,7 @@ function buildCubicle(desk, index) {
   }
 }
 
-function buildDesk(parent, x, z, index) {
+function buildDesk(parent, x, z, index, art = false) {
   const desk = new THREE.Group();
   desk.position.set(x, 0, z);
   desk.rotation.y = DESK_YAW;
@@ -613,17 +677,21 @@ function buildDesk(parent, x, z, index) {
   addMesh(desk, new THREE.BoxGeometry(0.3, 0.01, 0.092), keycapMat, -0.05, 0.796, -0.03, { shadow: false });
   addMesh(desk, new THREE.BoxGeometry(0.068, 0.018, 0.1), plastic, 0.22, 0.785, -0.02, { shadow: false });
 
-  // Varied lived-in personal props per desk
-  if (index % 2 === 0) {
-    buildDeskLamp(desk, -0.5, -0.34);
+  // Varied lived-in personal props per desk. Artist's station uses art tools instead.
+  if (art) {
+    buildArtDesk(desk);
   } else {
-    buildMiniSucculent(desk, -0.52, -0.34);
-  }
-  buildDeskMug(desk, 0.48, -0.06, index);
-  if (index % 3 !== 1) {
-    buildNotebookStack(desk, -0.46, 0.02, index);
-  } else {
-    buildMiniSucculent(desk, 0.5, -0.34);
+    if (index % 2 === 0) {
+      buildDeskLamp(desk, -0.5, -0.34);
+    } else {
+      buildMiniSucculent(desk, -0.52, -0.34);
+    }
+    buildDeskMug(desk, 0.48, -0.06, index);
+    if (index % 3 !== 1) {
+      buildNotebookStack(desk, -0.46, 0.02, index);
+    } else {
+      buildMiniSucculent(desk, 0.5, -0.34);
+    }
   }
 
   // Chair (seat local Z matches SEAT_Z, which is also the bot's origin)
@@ -644,6 +712,7 @@ function buildDesk(parent, x, z, index) {
     desk: new THREE.Vector3(x, 0, z),
     entry: new THREE.Vector3(entryLocal.x, 0, entryLocal.z),
     index,
+    art,
   };
 }
 
@@ -1990,9 +2059,12 @@ function buildNav(slots) {
     if (i < 5) {
       // Back-row entries open north; step straight onto the north lane.
       edges.push([id, backLane[i]]);
-    } else {
+    } else if (i < 10) {
       // Front-row entries open north onto the middle aisle.
       edges.push([id, midLane[i - 5]]);
+    } else {
+      // Artist's cubicle opens north onto the south lane.
+      edges.push([id, "wf5"]);
     }
   });
   nodes["couch-a"] = [11.02, 6.0];
@@ -2127,7 +2199,7 @@ export function createOffice(scene) {
   const rug = addMesh(room, new THREE.BoxGeometry(roomW - 1.15, 0.02, roomD - 1.15), rugMat, roomCX, 0.012, roomCZ, { shadow: false });
   rug.receiveShadow = true;
 
-  // 10 cubicle workstations
+  // 10 cubicle workstations, plus Artist's art desk on the south-east.
   const slots = [];
   let idx = 0;
   for (const z of ROW_Z) {
@@ -2135,6 +2207,7 @@ export function createOffice(scene) {
       slots.push(buildDesk(room, x, z, idx++));
     }
   }
+  slots.push(buildDesk(room, ARTIST_DESK.x, ARTIST_DESK.z, idx++, true));
 
   // Wall decor (whiteboard, analog clock, framed posters, floating shelf)
   const clockHands = buildWallDecor(room);
@@ -2265,6 +2338,15 @@ export function createOffice(scene) {
     interiorDoors.right.rotation.y = -swing;
     shell.doors.left.rotation.y = -swing;
     shell.doors.right.rotation.y = swing;
+  };
+
+  // Open door leaves swing into the follow-camera path. Hide the leaves while
+  // walking through the entrance so they cannot cover Austin.
+  slots.setDoorLeavesVisible = (visible) => {
+    interiorDoors.left.visible = visible;
+    interiorDoors.right.visible = visible;
+    shell.doors.left.visible = visible;
+    shell.doors.right.visible = visible;
   };
 
   slots.setCutaway = (hidden) => {
