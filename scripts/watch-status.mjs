@@ -11,7 +11,10 @@ import { DatabaseSync } from "node:sqlite";
 const ROOT = "/workspace/bot-office";
 const STATUS = path.join(ROOT, "status.json");
 const AGENTS = "/home/box/agent-data/agents";
+const STORE_AGENTS = "/cursor/stores/user/grok-bot/agents";
 const SEARCH_INDEX = "/home/box/agent-data/search-index.db";
+const SEARCH_INDEX_DISABLED = "/home/box/agent-data/search-index.db.disabled.json";
+const HEARTBEATS = "/tmp/bot-office-heartbeats.json";
 const PROMPTS = path.join(ROOT, ".prompts");
 const GIST_ID_FILE = path.join(ROOT, ".gist-id");
 const SNAPSHOT = "/tmp/bot-office-watcher-state.json";
@@ -23,6 +26,8 @@ const PUSH_MIN_GAP_MS = 18000;
 const WORKING_MS = 5 * 60 * 1000;
 const BUILD_HOLD_MS = 90 * 1000;
 const MANUAL_HOLD_MS = 5 * 60 * 1000;
+const WORKING_REFRESH_MS = 90 * 1000;
+const VALID_STATES = new Set(["working", "idle", "away"]);
 
 const BOTS = [
   { id: "grok", uuid: "ba491817-c539-48b0-bca1-4693b86b736b" },
@@ -79,7 +84,7 @@ function newestFileMtime(dir) {
     try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
     for (const e of ents) {
       const p = path.join(d, e.name);
-      if (e.isDirectory()) { if (depth < 3) walk(p, depth + 1); continue; }
+      if (e.isDirectory()) { if (depth < 8) walk(p, depth + 1); continue; }
       if (depth === 0 && (e.name === "profile.json" || e.name === "settings.json")) continue;
       try { const m = fs.statSync(p).mtimeMs; if (m > newest) newest = m; } catch { /* ignore */ }
     }
@@ -105,8 +110,18 @@ function newestPathMtime(paths) {
 }
 
 let searchDb = null;
+function searchIndexDisabled() {
+  // The host writes this marker when it disables the search index; existence alone counts
+  // (the marker may be unreadable to us).
+  try { fs.lstatSync(SEARCH_INDEX_DISABLED); return true; } catch (e) { return e && e.code !== "ENOENT"; }
+}
 function lastMessageTimes() {
   const out = {};
+  // search-index.db is only a fallback while it is enabled.
+  if (searchIndexDisabled()) {
+    if (searchDb) { try { searchDb.close(); } catch { /* ignore */ } searchDb = null; }
+    return out;
+  }
   try {
     if (!searchDb) searchDb = new DatabaseSync(SEARCH_INDEX, { readOnly: true });
     for (const r of searchDb.prepare("select agent_id, max(timestamp_ms) t from messages group by agent_id").all()) {
@@ -114,6 +129,24 @@ function lastMessageTimes() {
     }
   } catch (e) {
     searchDb = null;
+  }
+  return out;
+}
+
+// ---------- heartbeats (/tmp/bot-office-heartbeats.json) ----------
+// Schema: { [botId]: { state, task, untilMs } }. Written atomically by scripts/set-status.mjs.
+// Missing, unreadable, or half-written files are treated as "no heartbeats".
+function readHeartbeats(now) {
+  const out = {};
+  const raw = readJson(HEARTBEATS);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [id, e] of Object.entries(raw)) {
+    if (!e || typeof e !== "object") continue;
+    const until = Number(e.untilMs);
+    if (!Number.isFinite(until) || until <= now) continue;
+    if (!VALID_STATES.has(e.state)) continue;
+    const task = typeof e.task === "string" && e.task.trim() ? e.task.trim() : null;
+    out[id] = { state: e.state, task };
   }
   return out;
 }
@@ -246,13 +279,18 @@ function runTick() {
   if (!list) { log("status.json unreadable or unexpected shape; skipping tick"); return; }
 
   const msgTimes = lastMessageTimes();
+  const heartbeats = readHeartbeats(now);
   const proc = detectProcesses();
   const prompt = latestPrompt();
   const commit = latestCommit();
 
   // Active workspace signals so coder / assistant-coder stay working promptly during edits, subagents, and builds.
   const coderWorkM = Math.max(
-    newestPathMtime([path.join(ROOT, "js"), path.join(ROOT, "index.html"), path.join(ROOT, "style.css")]),
+    newestPathMtime([
+      path.join(ROOT, "js"), path.join(ROOT, "css"), path.join(ROOT, "index.html"), path.join(ROOT, "style.css"),
+      path.join(ROOT, "android", "app", "build.gradle"), path.join(ROOT, "package.json"),
+      path.join(ROOT, ".git", "logs", "HEAD"),
+    ]),
     prompt ? Math.max(prompt.mtime || 0, prompt.logMtime || 0) : 0
   );
   const coderRepoActive = coderWorkM > 0 && (now - coderWorkM) < WORKING_MS;
@@ -263,14 +301,16 @@ function runTick() {
 
   const byId = new Map(list.map((b) => [b && b.id, b]));
   const changes = [];
+  const refreshed = [];
 
   for (const bot of BOTS) {
     const entry = byId.get(bot.id);
     if (!entry) continue;
 
     const fileM = newestFileMtime(path.join(AGENTS, bot.uuid));
+    const storeM = newestFileMtime(path.join(STORE_AGENTS, bot.uuid));
     const msgM = msgTimes[bot.uuid] || 0;
-    const last = Math.max(fileM, msgM);
+    const last = Math.max(fileM, storeM, msgM);
     const age = last ? now - last : Infinity;
     // Default inactive bots to idle (no away cliff) so unused bots stay lively in the office.
     let state = age < WORKING_MS ? "working" : "idle";
@@ -303,20 +343,31 @@ function runTick() {
 
     if (manual) { task = manual.task; state = manual.state; }
 
+    // Explicit heartbeat override (TTL) wins over detection and manual edits while active.
+    const hb = heartbeats[bot.id];
+    if (hb) {
+      state = hb.state;
+      task = hb.task || ROLE_TEXT[bot.id][state] || entry.task;
+    }
+
     const changed = entry.state !== state || entry.task !== task;
-    if (changed) {
-      changes.push(bot.id + ": " + entry.state + "/" + JSON.stringify(entry.task) + " -> " + state + "/" + JSON.stringify(task) + (manual ? " (manual)" : ""));
+    // Keep "updated Xm ago" fresh while a bot is working (throttled to ~90s).
+    const refresh = !changed && state === "working" && now - updatedMs >= WORKING_REFRESH_MS;
+    if (changed || refresh) {
+      if (changed) changes.push(bot.id + ": " + entry.state + "/" + JSON.stringify(entry.task) + " -> " + state + "/" + JSON.stringify(task) + (hb ? " (heartbeat)" : manual ? " (manual)" : ""));
       entry.state = state;
       entry.task = task;
       entry.updatedAt = new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z");
+      if (refresh) refreshed.push(bot.id);
     }
     snapshot.bots[bot.id] = { state: entry.state, task: entry.task, manual: manual || undefined };
   }
 
-  if (changes.length) {
+  if (changes.length || refreshed.length) {
     writeAtomic(STATUS, JSON.stringify(doc, null, 2) + "\n");
-    log("status.json updated: " + changes.join("; "));
-    schedulePush("status change");
+    if (changes.length) log("status.json updated: " + changes.join("; "));
+    if (refreshed.length) log("working updatedAt refresh: " + refreshed.join(", "));
+    schedulePush(changes.length ? "status change" : "working refresh");
   }
   try { writeAtomic(SNAPSHOT, JSON.stringify(snapshot)); } catch { /* ignore */ }
 
