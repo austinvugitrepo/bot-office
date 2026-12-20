@@ -40,6 +40,7 @@ const BOTS = [
   { id: "doomscroller", uuid: "ce1aaa37-e268-4b7b-bae8-8b43753e6ded" },
   { id: "system-admin", uuid: "d8090094-936f-4e6a-81f4-e0409c6f5caa" },
   { id: "assistant-coder", uuid: "474b88d3-774b-4bc1-bda9-bae8803d86ac" },
+  { id: "artist", uuid: "ab8b2095-5e29-400c-a1f1-6e4c7418fdac" },
 ];
 
 const ROLE_TEXT = {
@@ -53,6 +54,23 @@ const ROLE_TEXT = {
   "doomscroller": { working: "Scanning OpenBSD and gaming news", idle: "Catching up on news feeds", away: "Away from the office" },
   "system-admin": { working: "Monitoring tailnet and box", idle: "Monitoring systems", away: "Away from the office" },
   "assistant-coder": { working: "Streaming live bot statuses to GitHub", idle: "Standing by for Coder's next task", away: "Away from the office" },
+  "artist": { working: "Creating artwork and visual designs", idle: "Ready for creative & art requests", away: "Away from the office" },
+};
+
+// Display fields used when a known bot is missing from status.json (e.g. before the web
+// sync adds it). Missing bots are appended so the Gist payload always has all 11 bots.
+const BOT_META = {
+  "grok": { name: "Grok", role: "Personal Assistant", avatar: "assets/avatars/grok.png" },
+  "coder": { name: "Coder", role: "Head Coder", avatar: "assets/avatars/coder.png" },
+  "job-hunter": { name: "Job Hunter", role: "Job Search", avatar: "assets/avatars/job-hunter.png" },
+  "deals-finder": { name: "Deals Finder", role: "Deals & Shopping", avatar: "assets/avatars/deals-finder.png" },
+  "google-guy": { name: "Google Guy", role: "Google Workspace", avatar: "assets/avatars/google-guy.png" },
+  "tutor": { name: "Tutor", role: "Study Helper", avatar: "assets/avatars/tutor.png" },
+  "writer": { name: "Writer", role: "Writing Assistant", avatar: "assets/avatars/writer.png" },
+  "doomscroller": { name: "Doomscroller", role: "News & Search", avatar: "assets/avatars/doomscroller.png" },
+  "system-admin": { name: "System admin", role: "Sysadmin", avatar: "assets/avatars/system-admin.png" },
+  "assistant-coder": { name: "Assistant Coder", role: "Assistant Coder", avatar: "assets/avatars/assistant-coder.png" },
+  "artist": { name: "Artist", role: "Visual Art & Design", avatar: "assets/avatars/artist.png" },
 };
 
 function log(msg) {
@@ -302,6 +320,27 @@ function runTick() {
   const byId = new Map(list.map((b) => [b && b.id, b]));
   const changes = [];
   const refreshed = [];
+  const added = [];
+
+  // Make sure every known bot (all 11, including artist) is present in status.json.
+  for (const bot of BOTS) {
+    if (byId.has(bot.id)) continue;
+    const meta = BOT_META[bot.id];
+    if (!meta) continue;
+    const entry = {
+      id: bot.id,
+      name: meta.name,
+      role: meta.role,
+      avatar: meta.avatar,
+      state: "idle",
+      task: ROLE_TEXT[bot.id].idle,
+      updatedAt: new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z"),
+    };
+    list.push(entry);
+    byId.set(bot.id, entry);
+    added.push(bot.id);
+  }
+  if (added.length) changes.push("added missing bot entries: " + added.join(", "));
 
   for (const bot of BOTS) {
     const entry = byId.get(bot.id);

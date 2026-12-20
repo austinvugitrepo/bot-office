@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const HEARTBEATS = "/tmp/bot-office-heartbeats.json";
-const BOT_IDS = ["grok", "coder", "job-hunter", "deals-finder", "google-guy", "tutor", "writer", "doomscroller", "system-admin", "assistant-coder"];
+const BOT_IDS = ["grok", "coder", "job-hunter", "deals-finder", "google-guy", "tutor", "writer", "doomscroller", "system-admin", "assistant-coder", "artist"];
 const STATES = ["working", "idle", "away"];
 const USAGE = 'usage: node scripts/set-status.mjs <botId> <state> <task> [minutes]   (minutes default 15; 0 or "clear" removes the override)';
 
