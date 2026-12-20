@@ -647,7 +647,7 @@ function buildDesk(parent, x, z, index) {
   };
 }
 
-function buildWindowWallX(parent, z, width, height, thickness, glassMat, feature = true, inward = 1) {
+function buildWindowWallX(parent, z, width, height, thickness, glassMat, feature = true, inward = 1, doorway = 0) {
   // Wall running along X. `feature` keeps a solid center bay (whiteboard / door).
   // `inward` is +1 when local +Z faces the room (north) and -1 on the south wall.
   const sillH = 0.52;
@@ -664,7 +664,15 @@ function buildWindowWallX(parent, z, width, height, thickness, glassMat, feature
   const pierW = 0.72;
   const centerW = feature ? 3.5 : 0.9;
   addMesh(parent, new THREE.BoxGeometry(pierW, sideH, thickness), wallMat, -width / 2 + pierW / 2, sideY, z);
-  addMesh(parent, new THREE.BoxGeometry(centerW, sideH, thickness), wallMat, 0, sideY, z);
+  if (doorway > 0) {
+    const jamb = Math.max(0.2, (centerW - doorway) / 2);
+    addMesh(parent, new THREE.BoxGeometry(jamb, sideH, thickness), wallMat, -(doorway / 2 + jamb / 2), sideY, z);
+    addMesh(parent, new THREE.BoxGeometry(jamb, sideH, thickness), wallMat, doorway / 2 + jamb / 2, sideY, z);
+    const headerH = Math.max(0.2, openingTop - 2.55);
+    addMesh(parent, new THREE.BoxGeometry(doorway, headerH, thickness), wallMat, 0, 2.55 + headerH / 2, z);
+  } else {
+    addMesh(parent, new THREE.BoxGeometry(centerW, sideH, thickness), wallMat, 0, sideY, z);
+  }
   addMesh(parent, new THREE.BoxGeometry(pierW, sideH, thickness), wallMat, width / 2 - pierW / 2, sideY, z);
 
   const winW = (width - pierW * 2 - centerW) / 2 - 0.06;
@@ -1085,11 +1093,20 @@ function buildSouthDoor(parent) {
   const g = new THREE.Group();
   g.position.set(0, 0, ROOM.maxZ - 0.28);
   parent.add(g);
-  addMesh(g, new THREE.BoxGeometry(1.15, 2.35, 0.08), doorMat, 0, 1.18, 0);
-  addMesh(g, new THREE.BoxGeometry(1.28, 0.08, 0.1), woodLight, 0, 2.4, 0, { shadow: false });
-  addMesh(g, new THREE.BoxGeometry(0.08, 2.42, 0.1), woodLight, -0.62, 1.21, 0, { shadow: false });
-  addMesh(g, new THREE.BoxGeometry(0.08, 2.42, 0.1), woodLight, 0.62, 1.21, 0, { shadow: false });
-  addMesh(g, new THREE.SphereGeometry(0.045, 10, 8), brass, 0.42, 1.12, -0.06, { shadow: false });
+  addMesh(g, new THREE.BoxGeometry(2.35, 0.08, 0.1), woodLight, 0, 2.52, 0, { shadow: false });
+  addMesh(g, new THREE.BoxGeometry(0.08, 2.55, 0.1), woodLight, -1.16, 1.28, 0, { shadow: false });
+  addMesh(g, new THREE.BoxGeometry(0.08, 2.55, 0.1), woodLight, 1.16, 1.28, 0, { shadow: false });
+  const left = new THREE.Group();
+  left.position.set(-1.1, 0, 0);
+  g.add(left);
+  addMesh(left, new THREE.BoxGeometry(1.05, 2.4, 0.07), doorMat, 0.52, 1.22, 0);
+  addMesh(left, new THREE.SphereGeometry(0.04, 8, 6), brass, 0.92, 1.15, -0.05, { shadow: false });
+  const right = new THREE.Group();
+  right.position.set(1.1, 0, 0);
+  g.add(right);
+  addMesh(right, new THREE.BoxGeometry(1.05, 2.4, 0.07), doorMat, -0.52, 1.22, 0);
+  addMesh(right, new THREE.SphereGeometry(0.04, 8, 6), brass, -0.92, 1.15, -0.05, { shadow: false });
+  return { left, right };
 }
 
 function buildEastDecor(parent) {
@@ -1170,6 +1187,7 @@ function addLights(scene) {
   const rim = new THREE.DirectionalLight(0xd9efff, 0.65);
   rim.position.set(-7, 6.5, -5);
   scene.add(rim);
+  return { hemi, sun, rim };
 }
 
 function buildHuddleTable(parent, x, z) {
@@ -1280,21 +1298,60 @@ function makeFacadeTexture(base, lit, dark, accent) {
   return tex;
 }
 
-function makeSkyDomeTexture() {
+function skyStops(hour) {
+  const h = ((hour % 24) + 24) % 24;
+  if (h < 5 || h >= 21) {
+    return ["#071428", "#0c2344", "#16345c", "#1d3f68"];
+  }
+  if (h < 7.2) {
+    const t = (h - 5) / 2.2;
+    return t < 0.55
+      ? ["#3d5f9a", "#e7a07a", "#f3c39a", "#ffe1c4"]
+      : ["#4f8fd0", "#f0b48a", "#f7d2b0", "#fff1de"];
+  }
+  if (h < 16.6) {
+    return ["#1c78d4", "#4aa3ea", "#9fd4f8", "#e7f6ff"];
+  }
+  if (h < 19.2) {
+    return ["#3a4f8c", "#e08962", "#f0b27a", "#ffd7b0"];
+  }
+  return ["#1a2748", "#c46a62", "#e7a07a", "#f0c2a0"];
+}
+
+function makeSkyDomeTexture(hour = 13) {
   const canvas = document.createElement("canvas");
   canvas.width = 16;
   canvas.height = 256;
   const g = canvas.getContext("2d");
+  const stops = skyStops(hour);
   const grad = g.createLinearGradient(0, 0, 0, 256);
-  grad.addColorStop(0, "#1c78d4");
-  grad.addColorStop(0.38, "#4aa3ea");
-  grad.addColorStop(0.72, "#9fd4f8");
-  grad.addColorStop(1, "#e7f6ff");
+  grad.addColorStop(0, stops[0]);
+  grad.addColorStop(0.38, stops[1]);
+  grad.addColorStop(0.72, stops[2]);
+  grad.addColorStop(1, stops[3]);
   g.fillStyle = grad;
   g.fillRect(0, 0, 16, 256);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
+}
+
+export function readSceneHour() {
+  const raw = new URLSearchParams(window.location.search).get("hour");
+  if (raw != null && raw !== "") {
+    const n = Number(raw);
+    if (Number.isFinite(n)) return Math.min(24, Math.max(0, n)) % 24;
+  }
+  const now = new Date();
+  return now.getHours() + now.getMinutes() / 60 + now.getSeconds() / 3600;
+}
+
+function daylightAmount(hour) {
+  const h = ((hour % 24) + 24) % 24;
+  if (h >= 7.5 && h <= 16.8) return 1;
+  if (h > 16.8 && h < 20.2) return Math.max(0, 1 - (h - 16.8) / 3.4);
+  if (h > 5.2 && h < 7.5) return Math.max(0, (h - 5.2) / 2.3);
+  return 0;
 }
 
 function addExteriorTree(parent, x, z, scale, tone) {
@@ -1341,10 +1398,19 @@ function buildBuildingShell(scene) {
   const winW = (w - pierW * 2 - centerW) / 2 - 0.06;
   const winCenters = [-(centerW / 2 + winW / 2 + 0.03), centerW / 2 + winW / 2 + 0.03];
   for (const zFace of [ROOM.minZ - skin / 2, ROOM.maxZ + skin / 2]) {
+    const southFace = zFace > 0;
     addMesh(shell, new THREE.BoxGeometry(w + 0.16, sillH, skin), facadeShell, 0, sillH / 2, zFace, { shadow: false });
     addMesh(shell, new THREE.BoxGeometry(w + 0.16, headerH, skin), facadeShell, 0, h - headerH / 2, zFace, { shadow: false });
     addMesh(shell, new THREE.BoxGeometry(pierW, sideH, skin), facadeShell, -w / 2 + pierW / 2, sideY, zFace, { shadow: false });
-    addMesh(shell, new THREE.BoxGeometry(centerW, sideH, skin), facadeShell, 0, sideY, zFace, { shadow: false });
+    if (southFace) {
+      const doorW = 2.2;
+      const jamb = (centerW - doorW) / 2;
+      addMesh(shell, new THREE.BoxGeometry(jamb, sideH, skin), facadeShell, -(doorW / 2 + jamb / 2), sideY, zFace, { shadow: false });
+      addMesh(shell, new THREE.BoxGeometry(jamb, sideH, skin), facadeShell, doorW / 2 + jamb / 2, sideY, zFace, { shadow: false });
+      addMesh(shell, new THREE.BoxGeometry(doorW, Math.max(0.2, openingTop - 2.55), skin), facadeShell, 0, 2.55 + Math.max(0.2, openingTop - 2.55) / 2, zFace, { shadow: false });
+    } else {
+      addMesh(shell, new THREE.BoxGeometry(centerW, sideH, skin), facadeShell, 0, sideY, zFace, { shadow: false });
+    }
     addMesh(shell, new THREE.BoxGeometry(pierW, sideH, skin), facadeShell, w / 2 - pierW / 2, sideY, zFace, { shadow: false });
     for (const wx of winCenters) {
       addMesh(shell, new THREE.BoxGeometry(winW + 0.22, 0.1, skin + 0.08), trimMat, wx, sillH, zFace, { shadow: false });
@@ -1411,12 +1477,20 @@ function buildBuildingShell(scene) {
   const entry = new THREE.Group();
   entry.position.set(0, 0, ROOM.maxZ + 0.12);
   shell.add(entry);
-  addMesh(entry, new THREE.BoxGeometry(2.3, 2.7, 0.12), facadeShell, 0, 1.4, 0, { shadow: false });
-  addMesh(entry, new THREE.BoxGeometry(0.92, 2.35, 0.08), doorMat, -0.5, 1.2, 0.08, { shadow: false });
-  addMesh(entry, new THREE.BoxGeometry(0.92, 2.35, 0.08), doorMat, 0.5, 1.2, 0.08, { shadow: false });
-  addMesh(entry, new THREE.BoxGeometry(2.15, 0.1, 0.1), woodLight, 0, 2.48, 0.08, { shadow: false });
-  addMesh(entry, new THREE.SphereGeometry(0.045, 8, 6), brass, -0.12, 1.15, 0.14, { shadow: false });
-  addMesh(entry, new THREE.SphereGeometry(0.045, 8, 6), brass, 0.12, 1.15, 0.14, { shadow: false });
+  addMesh(entry, new THREE.BoxGeometry(0.16, 2.7, 0.12), facadeShell, -1.18, 1.4, 0, { shadow: false });
+  addMesh(entry, new THREE.BoxGeometry(0.16, 2.7, 0.12), facadeShell, 1.18, 1.4, 0, { shadow: false });
+  addMesh(entry, new THREE.BoxGeometry(2.5, 0.18, 0.12), facadeShell, 0, 2.62, 0, { shadow: false });
+  const doorL = new THREE.Group();
+  doorL.position.set(-1.08, 0, 0.08);
+  entry.add(doorL);
+  addMesh(doorL, new THREE.BoxGeometry(1.02, 2.4, 0.07), doorMat, 0.51, 1.22, 0, { shadow: false });
+  addMesh(doorL, new THREE.SphereGeometry(0.045, 8, 6), brass, 0.9, 1.15, 0.05, { shadow: false });
+  const doorR = new THREE.Group();
+  doorR.position.set(1.08, 0, 0.08);
+  entry.add(doorR);
+  addMesh(doorR, new THREE.BoxGeometry(1.02, 2.4, 0.07), doorMat, -0.51, 1.22, 0, { shadow: false });
+  addMesh(doorR, new THREE.SphereGeometry(0.045, 8, 6), brass, -0.9, 1.15, 0.05, { shadow: false });
+  entry.userData.doors = { left: doorL, right: doorR };
   addMesh(entry, new THREE.BoxGeometry(3.1, 0.08, 1.35), awningMat, 0, 2.72, 0.7, { shadow: false });
   addMesh(entry, new THREE.BoxGeometry(3.1, 0.16, 0.08), awningMat, 0, 2.62, 1.34, { shadow: false });
   addMesh(entry, new THREE.BoxGeometry(2.6, 0.08, 1.5), trimMat, 0, 0.04, 0.85, { shadow: false });
@@ -1445,7 +1519,7 @@ function buildBuildingShell(scene) {
   addMesh(roof, new THREE.BoxGeometry(2.55, 0.1, 0.08), frameDark, 0.4, h + 0.46, -0.62, { shadow: false });
   addMesh(roof, new THREE.BoxGeometry(2.55, 0.1, 0.08), frameDark, 0.4, h + 0.46, 1.02, { shadow: false });
 
-  return { shell, roof };
+  return { shell, roof, doors: entry.userData.doors };
 }
 
 const carGlass = new THREE.MeshStandardMaterial({ color: 0x9ec7de, roughness: 0.18, metalness: 0.2 });
@@ -1474,6 +1548,9 @@ function addCar(parent, x, z, yaw, color) {
   addMesh(g, carBodyGeo, body, 0, 0.42, 0, { shadow: false });
   addMesh(g, carCabinGeo, body, -0.08, 0.74, 0, { shadow: false });
   addMesh(g, carGlassGeo, carGlass, -0.06, 0.76, 0, { shadow: false });
+  const lamp = new THREE.MeshStandardMaterial({ color: 0xfff6d8, emissive: 0xffe7a8, emissiveIntensity: 0.35, roughness: 0.35 });
+  addMesh(g, new THREE.BoxGeometry(0.08, 0.1, 0.16), lamp, 0.86, 0.46, 0.24, { shadow: false });
+  addMesh(g, new THREE.BoxGeometry(0.08, 0.1, 0.16), lamp, 0.86, 0.46, -0.24, { shadow: false });
   for (const [wx, wz] of [[-0.52, 0.4], [0.52, 0.4], [-0.52, -0.4], [0.52, -0.4]]) {
     const tire = addMesh(g, carWheelGeo, carWheel, wx, 0.16, wz, { shadow: false });
     tire.rotation.x = Math.PI / 2;
@@ -1484,8 +1561,19 @@ function addCar(parent, x, z, yaw, color) {
 function addStreetlight(parent, x, z) {
   addMesh(parent, new THREE.CylinderGeometry(0.05, 0.07, 3.2, 6), frameDark, x, 1.6, z, { shadow: false });
   addMesh(parent, new THREE.BoxGeometry(0.7, 0.06, 0.06), frameDark, x + 0.28, 3.15, z, { shadow: false });
-  const lamp = new THREE.MeshStandardMaterial({ color: 0xfff4d2, emissive: 0xffe2a0, emissiveIntensity: 0.55, roughness: 0.4 });
+  const lamp = new THREE.MeshStandardMaterial({ color: 0xfff4d2, emissive: 0xffe2a0, emissiveIntensity: 0.15, roughness: 0.4 });
   addMesh(parent, new THREE.BoxGeometry(0.22, 0.1, 0.16), lamp, x + 0.58, 3.08, z, { shadow: false });
+  const glow = new THREE.PointLight(0xffd7a0, 0, 12, 2);
+  glow.position.set(x + 0.58, 2.9, z);
+  parent.add(glow);
+  const pool = new THREE.Mesh(
+    new THREE.CircleGeometry(2.3, 18),
+    new THREE.MeshBasicMaterial({ color: 0xffd7a0, transparent: true, opacity: 0, depthWrite: false, toneMapped: false }),
+  );
+  pool.rotation.x = -Math.PI / 2;
+  pool.position.set(x + 0.35, 0.02, z);
+  parent.add(pool);
+  return { lamp, glow, pool };
 }
 
 function addTrafficSignal(parent, x, z, yaw) {
@@ -1523,12 +1611,54 @@ function buildExterior(scene) {
   exterior.name = "exterior";
   scene.add(exterior);
 
-  const sky = new THREE.Mesh(
-    new THREE.SphereGeometry(210, 28, 18),
-    new THREE.MeshBasicMaterial({ map: makeSkyDomeTexture(), side: THREE.BackSide, fog: false, depthWrite: false }),
-  );
+  const skyMat = new THREE.MeshBasicMaterial({ map: makeSkyDomeTexture(13), side: THREE.BackSide, fog: false, depthWrite: false });
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(210, 28, 18), skyMat);
   sky.renderOrder = -2;
   exterior.add(sky);
+
+  const sun = new THREE.Mesh(
+    new THREE.SphereGeometry(7.2, 20, 16),
+    new THREE.MeshBasicMaterial({ color: 0xfff4c2, toneMapped: false }),
+  );
+  const sunGlow = new THREE.Mesh(
+    new THREE.SphereGeometry(12.4, 16, 12),
+    new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0.38, depthWrite: false, toneMapped: false, blending: THREE.AdditiveBlending }),
+  );
+  sun.name = "skySun";
+  sun.add(sunGlow);
+  exterior.add(sun);
+
+  const moon = new THREE.Mesh(
+    new THREE.SphereGeometry(5.4, 18, 14),
+    new THREE.MeshBasicMaterial({ color: 0xf7f3e4, toneMapped: false }),
+  );
+  const moonGlow = new THREE.Mesh(
+    new THREE.SphereGeometry(8.2, 14, 10),
+    new THREE.MeshBasicMaterial({ color: 0xd9e6ff, transparent: true, opacity: 0.28, depthWrite: false, toneMapped: false }),
+  );
+  moon.name = "skyMoon";
+  moon.add(moonGlow);
+  exterior.add(moon);
+
+  const starCount = 420;
+  const starPos = new Float32Array(starCount * 3);
+  for (let i = 0; i < starCount; i++) {
+    const u = Math.random();
+    const v = Math.random();
+    const theta = u * Math.PI * 2;
+    const phi = Math.acos(2 * v - 1);
+    const r = 180;
+    starPos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+    starPos[i * 3 + 1] = Math.abs(r * Math.cos(phi)) * 0.92 + 8;
+    starPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+  }
+  const starGeo = new THREE.BufferGeometry();
+  starGeo.setAttribute("position", new THREE.BufferAttribute(starPos, 3));
+  const stars = new THREE.Points(
+    starGeo,
+    new THREE.PointsMaterial({ color: 0xf7fbff, size: 1.7, sizeAttenuation: true, transparent: true, opacity: 0, depthWrite: false, toneMapped: false }),
+  );
+  exterior.add(stars);
 
   const grass = new THREE.MeshStandardMaterial({ color: 0x5ea34c, roughness: 0.95, metalness: 0 });
   const paving = new THREE.MeshStandardMaterial({ color: 0xcfc6b6, roughness: 0.92, metalness: 0 });
@@ -1621,6 +1751,9 @@ function buildExterior(scene) {
     map,
     roughness: 0.72,
     metalness: 0.04,
+    emissive: 0xffc98a,
+    emissiveMap: map,
+    emissiveIntensity: 0.04,
   }));
   const roofCaps = [
     new THREE.MeshStandardMaterial({ color: 0x5c6168, roughness: 0.84 }),
@@ -1694,45 +1827,53 @@ function buildExterior(scene) {
     addExteriorBush(exterior, px - 3.4, pz + 1.4, 0.95);
   }
 
+  // Sidewalk trees sit on the building side; streetlights sit nearer the curb.
+  // Alternating X/Z keeps every canopy clear of poles, signals, and walls.
   const trees = [
-    [-12.4, -11.3, 1.15, 0], [-6.2, -11.4, 1.02, 1], [6.4, -11.3, 1.18, 2], [12.6, -11.2, 1.05, 0],
-    [-12.2, 11.3, 1.1, 1], [6.6, 11.2, 1.2, 2], [12.5, 11.4, 1.0, 0],
-    [-14.7, -5.0, 1.05, 2], [-14.6, 5.2, 1.16, 0], [14.7, -4.6, 1.12, 1], [14.6, 5.4, 1.04, 2],
-    [-20.6, -20.4, 1.1, 0], [20.6, -20.2, 1.15, 1], [-20.4, 20.6, 1.08, 2], [20.5, 20.4, 1.2, 0],
-    [-31.4, -11.4, 1.05, 1], [31.5, 11.3, 1.1, 2], [-11.4, -30.6, 1.0, 0], [11.6, 30.5, 1.12, 1],
+    [-11.6, -10.38, 0.8, 0], [-6.5, -10.38, 0.82, 1], [6.5, -10.38, 0.8, 2], [11.6, -10.38, 0.82, 0],
+    [-11.6, 10.38, 0.82, 1], [-6.5, 10.38, 0.8, 2], [6.5, 10.38, 0.84, 0], [11.6, 10.38, 0.8, 1],
+    [-13.22, -4.7, 0.78, 2], [-13.22, 4.7, 0.8, 0], [13.22, -4.7, 0.78, 1], [13.22, 4.7, 0.8, 2],
+    [-31.6, -11.5, 1.02, 1], [31.6, 11.5, 1.06, 2], [-11.5, -31.4, 0.98, 0], [11.5, 31.4, 1.04, 1],
   ];
   for (const [tx, tz, sc, tone] of trees) addExteriorTree(exterior, tx, tz, sc, tone);
 
   const bushes = [
-    [-4.2, -11.2, 0.9], [4.6, 11.3, 0.95], [-11.3, 4.2, 0.85], [11.2, -4.4, 0.9],
+    [-3.15, -10.32, 0.62], [3.15, 10.32, 0.64], [-12.85, 8.15, 0.62], [12.85, -8.15, 0.64],
   ];
   for (const [bx, bz, sc] of bushes) addExteriorBush(exterior, bx, bz, sc);
 
-  // Streetlights, signals, and a couple of signs around the office block.
-  for (const [lx, lz] of [[-10, -11.6], [0, -11.6], [10, -11.6], [-10, 11.6], [-5.4, 11.6], [5.6, 11.6], [10, 11.6], [-14.6, -4], [-14.6, 4], [14.6, -4], [14.6, 4]]) {
-    addStreetlight(exterior, lx, lz);
+  // Streetlights alternate with the sidewalk trees and stay off the entrance.
+  const streetLamps = [];
+  for (const [lx, lz] of [
+    [-13.55, -11.38], [-9.05, -11.38], [9.05, -11.38], [13.55, -11.38],
+    [-13.55, 11.38], [-9.05, 11.38], [9.05, 11.38], [13.55, 11.38],
+    [-14.22, -7.55], [-14.22, 0], [-14.22, 7.55],
+    [14.22, -7.55], [14.22, 0], [14.22, 7.55],
+  ]) {
+    streetLamps.push(addStreetlight(exterior, lx, lz));
   }
   addTrafficSignal(exterior, -15.2, -12.2, 0.4);
   addTrafficSignal(exterior, 15.2, -12.2, -0.4);
   addTrafficSignal(exterior, -15.2, 12.2, 2.6);
   addTrafficSignal(exterior, 15.2, 12.2, -2.6);
   const signMat = new THREE.MeshStandardMaterial({ color: 0xf2f0ea, roughness: 0.55 });
-  addMesh(exterior, new THREE.CylinderGeometry(0.035, 0.035, 1.8, 6), frameDark, 3.4, 0.9, 11.7, { shadow: false });
-  addMesh(exterior, new THREE.BoxGeometry(0.7, 0.42, 0.04), signMat, 3.4, 1.7, 11.7, { shadow: false });
+  addMesh(exterior, new THREE.CylinderGeometry(0.035, 0.035, 1.8, 6), frameDark, 2.8, 0.9, 10.7, { shadow: false });
+  addMesh(exterior, new THREE.BoxGeometry(0.7, 0.42, 0.04), signMat, 2.8, 1.7, 10.7, { shadow: false });
 
-  // Parked cars along the curbs, plus a few that cruise the block.
+  // Car length runs along local +X, and local +X is the front bumper.
+  // Right-hand lanes sit 1.6m off each road centerline, clear of the dashes and curbs.
   const parked = [
-    [-8.5, 13.3, Math.PI / 2, 0xc45b4a], [-4.2, 13.3, Math.PI / 2, 0x3d6f9a],
-    [5.4, 13.3, Math.PI / 2, 0xe8e2d4], [9.6, -13.3, -Math.PI / 2, 0x2f6f68],
-    [-16.4, -3.2, 0, 0xd8a84e], [16.4, 4.4, Math.PI, 0x6d5a8a],
+    [-8.5, 13.2, Math.PI, 0xc45b4a], [-3.6, 13.2, Math.PI, 0x3d6f9a],
+    [6.2, 13.2, Math.PI, 0xe8e2d4], [9.4, -13.2, 0, 0x2f6f68],
+    [-19.4, -3.2, -Math.PI / 2, 0xd8a84e], [16.2, 4.4, -Math.PI / 2, 0x6d5a8a],
   ];
   for (const [cx, cz, yaw, color] of parked) addCar(exterior, cx, cz, yaw, color);
 
   const movers = [
-    { mesh: addCar(exterior, -6, 15.4, Math.PI / 2, 0x3a7d76), axis: "x", min: -14, max: 14, fixed: 15.4, speed: 3.2, dir: 1 },
-    { mesh: addCar(exterior, 8, -15.4, -Math.PI / 2, 0xc46a3a), axis: "x", min: -14, max: 14, fixed: -15.4, speed: 2.7, dir: -1 },
-    { mesh: addCar(exterior, 18.4, -4, 0, 0x4d6f9c), axis: "z", min: -10, max: 10, fixed: 18.4, speed: 2.9, dir: 1 },
-    { mesh: addCar(exterior, -18.4, 3, Math.PI, 0xd9c27a), axis: "z", min: -10, max: 10, fixed: -18.4, speed: 3.1, dir: -1 },
+    { mesh: addCar(exterior, -6, 16.4, 0, 0x3a7d76), axis: "x", min: -14, max: 14, fixed: 16.4, speed: 3.2, dir: 1 },
+    { mesh: addCar(exterior, 8, -16.4, Math.PI, 0xc46a3a), axis: "x", min: -14, max: 14, fixed: -16.4, speed: 2.7, dir: -1 },
+    { mesh: addCar(exterior, 16.2, -4, -Math.PI / 2, 0x4d6f9c), axis: "z", min: -10, max: 10, fixed: 16.2, speed: 2.9, dir: 1 },
+    { mesh: addCar(exterior, -16.2, 3, Math.PI / 2, 0xd9c27a), axis: "z", min: -10, max: 10, fixed: -16.2, speed: 3.1, dir: -1 },
   ];
 
   const cloudMat = new THREE.MeshBasicMaterial({
@@ -1761,7 +1902,16 @@ function buildExterior(scene) {
     }
   }
 
-  return movers;
+  const colliders = buildings
+    .filter((b) => b[2] >= 1)
+    .map(([bx, bz, bw, , bd]) => ({
+      minX: bx - bw / 2 - 0.15,
+      maxX: bx + bw / 2 + 0.15,
+      minZ: bz - bd / 2 - 0.15,
+      maxZ: bz + bd / 2 + 0.15,
+    }));
+
+  return { movers, colliders, streetLamps, facadeMats, sky, skyMat, sun, moon, stars, cloudMat };
 }
 
 /**
@@ -1942,7 +2092,7 @@ export function createOffice(scene) {
   const south = new THREE.Group();
   south.position.set(roomCX, 0, southZ);
   room.add(south);
-  buildWindowWallX(south, 0, roomW, wallH, thick, glassMat, true, -1);
+  buildWindowWallX(south, 0, roomW, wallH, thick, glassMat, true, -1, 2.2);
 
   const west = new THREE.Group();
   west.position.set(westX, 0, roomCZ);
@@ -1955,7 +2105,8 @@ export function createOffice(scene) {
   buildWindowWallZ(east, 0, wallH, roomD, thick, glassMat, -1);
 
   const shell = buildBuildingShell(scene);
-  const movers = buildExterior(scene) || [];
+  const exterior = buildExterior(scene);
+  const movers = exterior.movers || [];
 
   // Baseboards on all four walls
   addMesh(room, new THREE.BoxGeometry(roomW - 0.2, 0.11, 0.06), trimMat, roomCX, 0.055, ROOM.minZ + thick + 0.02, { shadow: false });
@@ -1964,7 +2115,7 @@ export function createOffice(scene) {
   addMesh(room, new THREE.BoxGeometry(0.06, 0.11, roomD - 0.2), trimMat, ROOM.maxX - thick - 0.02, 0.055, roomCZ, { shadow: false });
 
   const ceiling = buildCeiling(room);
-  buildSouthDoor(room);
+  const interiorDoors = buildSouthDoor(room);
   buildEastDecor(room);
 
   // Carpet runs nearly wall-to-wall, with a narrow hardwood border at the baseboards.
@@ -2015,7 +2166,66 @@ export function createOffice(scene) {
   buildLamp(room, 0, -0.35);
   buildLamp(room, 4.4, -0.35);
 
-  addLights(scene);
+  const lights = addLights(scene);
+  const nightFill = new THREE.PointLight(0xffc48a, 0, 36, 1.35);
+  nightFill.position.set(0, 3.6, 2.4);
+  scene.add(nightFill);
+  let skyHour = -1;
+  const applyHour = (hour) => {
+    const day = daylightAmount(hour);
+    const night = 1 - day;
+    if (Math.abs(hour - skyHour) > 0.01) {
+      skyHour = hour;
+      const next = makeSkyDomeTexture(hour);
+      exterior.skyMat.map?.dispose();
+      exterior.skyMat.map = next;
+      exterior.skyMat.needsUpdate = true;
+      const zenith = skyStops(hour)[0];
+      scene.background = new THREE.Color(zenith);
+    }
+    const sunAngle = ((hour - 6) / 12) * Math.PI;
+    const sunUp = Math.sin(sunAngle);
+    exterior.sun.position.set(Math.cos(sunAngle) * 78, Math.max(-8, sunUp * 62), 18);
+    exterior.sun.visible = sunUp > -0.08;
+    exterior.sun.material.color.set(hour < 7.4 || hour > 16.8 ? 0xffc27a : 0xfff1b0);
+    const moonAngle = ((hour - 18) / 12) * Math.PI;
+    const moonUp = Math.sin(moonAngle);
+    exterior.moon.position.set(Math.cos(moonAngle) * 74, Math.max(-6, moonUp * 58), -16);
+    exterior.moon.visible = moonUp > -0.05 && night > 0.15;
+    exterior.stars.material.opacity = Math.min(0.95, night * 1.15);
+    exterior.stars.visible = night > 0.2;
+    exterior.cloudMat.opacity = 0.35 + day * 0.61;
+    lights.hemi.intensity = 0.28 + day * 0.9;
+    lights.hemi.color.set(night > 0.55 ? 0x8aa4d8 : 0xe7f6ff);
+    lights.sun.intensity = 0.15 + day * 3.0;
+    lights.sun.color.set(hour < 7.5 || hour > 16.8 ? 0xffc48a : 0xfff1d2);
+    lights.sun.position.copy(exterior.sun.position);
+    lights.rim.intensity = 0.18 + day * 0.47;
+    for (const lamp of exterior.streetLamps) {
+      lamp.lamp.emissiveIntensity = 0.12 + night * 1.8;
+      lamp.glow.intensity = night * 8.4;
+      lamp.pool.material.opacity = night * 0.34;
+    }
+    for (const mat of exterior.facadeMats) {
+      mat.emissiveIntensity = 0.04 + night * 0.95;
+    }
+    nightFill.intensity = night * 34;
+    ceilingPanel.emissiveIntensity = 0.5 + night * 1.35;
+    lampShade.emissiveIntensity = 0.55 + night * 1.05;
+    scene.traverse((obj) => {
+      if (obj.isPointLight && obj !== nightFill && Math.abs(obj.position.x) < 13 && Math.abs(obj.position.z) < 10 && obj.position.y > 1.2) {
+        if (obj.userData.dayIntensity == null) obj.userData.dayIntensity = obj.intensity;
+        obj.intensity = obj.userData.dayIntensity * (0.9 + night * 1.15);
+      }
+    });
+    if (glassMat) {
+      glassMat.emissive = glassMat.emissive || new THREE.Color(0x000000);
+      glassMat.emissive.set(night > 0.35 ? 0xffc98a : 0x000000);
+      glassMat.emissiveIntensity = night * 0.55;
+      glassMat.opacity = 0.16 - night * 0.04;
+    }
+  };
+  applyHour(readSceneHour());
 
   // Subtle ambient animation hook (blinking server rack LEDs + wall clock hands)
   let lastTick = 0;
@@ -2032,14 +2242,29 @@ export function createOffice(scene) {
     for (const car of movers) {
       if (car.axis === "x") {
         car.mesh.position.x += car.dir * car.speed * dt;
+        car.mesh.position.z = car.fixed;
         if (car.mesh.position.x > car.max) car.mesh.position.x = car.min;
         if (car.mesh.position.x < car.min) car.mesh.position.x = car.max;
       } else {
         car.mesh.position.z += car.dir * car.speed * dt;
+        car.mesh.position.x = car.fixed;
         if (car.mesh.position.z > car.max) car.mesh.position.z = car.min;
         if (car.mesh.position.z < car.min) car.mesh.position.z = car.max;
       }
     }
+    applyHour(readSceneHour());
+    if (exterior.stars.visible) {
+      const night = 1 - daylightAmount(readSceneHour());
+      exterior.stars.material.opacity = Math.min(0.95, night * (0.78 + 0.2 * Math.sin(time * 2.3)));
+    }
+  };
+
+  slots.setDoors = (open) => {
+    const swing = open ? 1.15 : 0;
+    interiorDoors.left.rotation.y = swing;
+    interiorDoors.right.rotation.y = -swing;
+    shell.doors.left.rotation.y = -swing;
+    shell.doors.right.rotation.y = swing;
   };
 
   slots.setCutaway = (hidden) => {
@@ -2047,6 +2272,7 @@ export function createOffice(scene) {
     shell.roof.visible = !hidden;
   };
 
+  slots.colliders = exterior.colliders;
   slots.hangoutSpots = HANGOUT_SPOTS.map((spot) => ({ ...spot }));
   slots.nav = buildNav(slots);
   slots.room = ROOM;

@@ -10,12 +10,12 @@ import {
   applyProjection,
   officeProjectionFor,
   solveOfficeFrame,
-  solveStreetFrame,
   solveInteriorFocus,
   fitRoomDistance,
 } from "./camera.js";
-import { ROOM } from "./office.js";
+import { ROOM, readSceneHour } from "./office.js";
 import { createLife } from "./life.js";
+import { createWalker, createWalkControls } from "./walk.js";
 
 /**
  * Bootstrap: renderer, orbit controls, desk assignment, and the status poll.
@@ -47,7 +47,7 @@ const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
 controls.minPolarAngle = 0.08;
-controls.maxPolarAngle = 1.42;
+controls.maxPolarAngle = 1.78;
 controls.minDistance = 2.4;
 controls.maxDistance = 96;
 controls.screenSpacePanning = false;
@@ -69,7 +69,9 @@ const occupied = new Array(slots.length).fill(null);
 const byId = new Map();
 
 let autoFrame = true;
-let streetView = false;
+let walkMode = false;
+const walker = createWalker(scene, slots.colliders);
+const walkControls = createWalkControls();
 let cameraTween = null;
 let expandedCover = 0.38;
 
@@ -152,7 +154,7 @@ function frameTo(_positions) {
 }
 
 function updateZoomLimit() {
-  const fit = streetView ? 22 : fitRoomDistance(viewportOpts());
+  const fit = fitRoomDistance(viewportOpts());
   controls.maxDistance = Math.max(controls.minDistance + 0.6, fit);
 }
 
@@ -166,10 +168,8 @@ function clampTarget() {
   const t = controls.target;
   t.x = clampAxis(t.x, -48, 48);
   t.z = clampAxis(t.z, -48, 48);
-  t.y = streetView ? clampAxis(t.y, 1.2, 3.8) : clampAxis(t.y, 0.2, 8);
-  camera.position.y = streetView
-    ? clampAxis(camera.position.y, 1.45, 2.05)
-    : Math.max(0.55, camera.position.y);
+  t.y = clampAxis(t.y, 0.2, 48);
+  camera.position.y = Math.max(0.55, camera.position.y);
 }
 
 function cameraInsideOffice() {
@@ -181,8 +181,8 @@ function cameraInsideOffice() {
 
 function updateCutaway() {
   if (!slots.setCutaway) return;
-  if (streetView) {
-    slots.setCutaway(false);
+  if (walkMode) {
+    slots.setCutaway(walker.insideOffice());
     return;
   }
   const dist = camera.position.distanceTo(controls.target);
@@ -219,9 +219,8 @@ function resize() {
   camera.aspect = w / h;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(w, h, false);
-  if (autoFrame && !streetView) frameTo(currentPositions());
-  else if (streetView && !cameraTween) applyProjection(camera, solveStreetFrame(viewportOpts()));
-  else applyProjection(camera, officeProjectionFor(viewportOpts()));
+  if (autoFrame && !walkMode) frameTo(currentPositions());
+  else if (!walkMode) applyProjection(camera, officeProjectionFor(viewportOpts()));
   updateZoomLimit();
 }
 
@@ -294,11 +293,7 @@ let focus = null;
 function focusBot(id) {
   const character = byId.get(id);
   if (!character) return;
-  if (streetView) {
-    streetView = false;
-    applyStreetControls(false);
-    hud.setStreetView(false);
-  }
+  if (walkMode) setWalkMode(false);
   autoFrame = false;
   focus = null;
   cameraTween = null;
@@ -320,45 +315,40 @@ function focusBot(id) {
   };
 }
 
-function applyStreetControls(on) {
-  if (on) {
-    controls.minPolarAngle = 1.22;
-    controls.maxPolarAngle = 1.82;
-    controls.minDistance = 4.5;
-    controls.maxDistance = 22;
-  } else {
-    controls.minPolarAngle = 0.08;
-    controls.maxPolarAngle = 1.42;
-    controls.minDistance = 2.4;
-    controls.maxDistance = 96;
-  }
-}
-
-function setStreetView(on) {
-  streetView = on;
+function setWalkMode(on) {
+  walkMode = on;
   autoFrame = false;
   focus = null;
-  applyStreetControls(on);
-  const solution = on ? solveStreetFrame(viewportOpts()) : solveOfficeFrame(viewportOpts());
-  beginTween(solution, 0.95);
-  if (!on) autoFrame = true;
-  hud.setStreetView(on);
+  cameraTween = null;
+  walker.setActive(on);
+  walkControls.setVisible(on);
+  walkControls.resetLook();
+  controls.enabled = !on;
+  slots.setDoors?.(false);
+  hud.setWalk(on);
+  if (!on) {
+    autoFrame = true;
+    frameTo(currentPositions());
+  } else {
+    camera.fov = window.innerWidth <= 720 ? 68 : 58;
+    camera.clearViewOffset();
+    camera.updateProjectionMatrix();
+  }
   updateZoomLimit();
 }
 
-function toggleStreetView() {
-  setStreetView(!streetView);
+function toggleWalk() {
+  setWalkMode(!walkMode);
 }
 
 function recenter() {
-  if (streetView) {
-    setStreetView(false);
+  if (walkMode) {
+    setWalkMode(false);
     return;
   }
   autoFrame = true;
   focus = null;
   cameraTween = null;
-  applyStreetControls(false);
   frameTo(currentPositions());
 }
 
@@ -383,7 +373,7 @@ let subscription;
 const hud = createHud({
   onFocus: focusBot,
   onRecenter: recenter,
-  onStreetView: toggleStreetView,
+  onWalk: toggleWalk,
   onStatusUrlChange() {
     subscription?.refresh();
   },
@@ -427,32 +417,48 @@ const clock = new THREE.Clock();
 
 function animate() {
   requestAnimationFrame(animate);
-  const dt = Math.min(clock.getDelta(), 0.05);
+  const rawDt = Math.min(clock.getDelta(), 0.25);
+  const dt = Math.min(rawDt, 0.05);
   const time = clock.elapsedTime;
   slots.tick?.(time);
   life.update(dt);
+  if (walkMode) {
+    const input = walkControls.sample();
+    walker.update(rawDt, input);
+    slots.setDoors?.(walker.nearDoor());
+    walker.followCamera(camera, controls, input);
+  }
   for (const character of occupied) {
     if (character) character.tick(time, dt);
   }
   stepFocus(dt);
   controls.update();
+  if (walkMode) walker.followCamera(camera, controls, walkControls.sample());
   stepTween();
   // Residual orbit damping must not drag the default / Recenter view off
   // the overhead office frame after the user taps Recenter.
-  if (autoFrame && !focus && !streetView && !cameraTween) frameTo(currentPositions());
-  if (!cameraTween) clampTarget();
+  if (autoFrame && !focus && !walkMode && !cameraTween) frameTo(currentPositions());
+  if (!cameraTween && !walkMode) clampTarget();
   updateCutaway();
   renderer.render(scene, camera);
 }
 
-window.__botOfficeCamera.streetView = () => streetView;
+window.__botOfficeCamera.walkMode = () => walkMode;
+window.__botOfficeCamera.austin = () => ({ x: walker.position.x, z: walker.position.z, inside: walker.insideOffice() });
+window.__botOfficeCamera.sky = () => {
+  const sun = scene.getObjectByName("skySun");
+  const moon = scene.getObjectByName("skyMoon");
+  return {
+    hour: readSceneHour(),
+    sun: sun ? { x: sun.position.x, y: sun.position.y, z: sun.position.z, visible: sun.visible } : null,
+    moon: moon ? { x: moon.position.x, y: moon.position.y, z: moon.position.z, visible: moon.visible } : null,
+  };
+};
 window.__botOfficeCamera.pose = (px, py, pz, tx, ty, tz) => {
   autoFrame = false;
-  streetView = false;
+  if (walkMode) setWalkMode(false);
   focus = null;
   cameraTween = null;
-  applyStreetControls(false);
-  hud.setStreetView(false);
   camera.position.set(px, py, pz);
   controls.target.set(tx, ty, tz);
   controls.update();
