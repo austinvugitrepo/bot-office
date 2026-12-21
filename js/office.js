@@ -1,4 +1,6 @@
 import * as THREE from "three";
+import { FLOOR2_Y, FLOOR2_SPOTS, buildUpstairs, floor2Nav } from "./upstairs.js";
+import { createCrowd } from "./crowd.js";
 
 /**
  * Bot Office studio and surrounding city (v1.5).
@@ -27,8 +29,8 @@ export const ROOM = {
   maxX: 12.2,
   minZ: -9.2,
   maxZ: 9.2,
-  wallH: 8.7,
-  ceilingY: 8.58,
+  wallH: 12.8,
+  ceilingY: 12.62,
   thickness: 0.2,
 };
 
@@ -716,18 +718,96 @@ function buildDesk(parent, x, z, index, art = false) {
   };
 }
 
+function addFacadeUpperX(parent, width, height, thickness, z, material, openingTop) {
+  const sill = 6.3;
+  const top = 8.0;
+  const mid = (sill + top) / 2;
+  const winW = 1.08;
+  addMesh(parent, new THREE.BoxGeometry(width, sill - openingTop, thickness), material, 0, (openingTop + sill) / 2, z, { shadow: false });
+  addMesh(parent, new THREE.BoxGeometry(width, height - top, thickness), material, 0, (top + height) / 2, z, { shadow: false });
+  const centers = [];
+  for (let i = -4; i <= 4; i++) if (i !== 0) centers.push(i * 2.35);
+  let cursor = -width / 2;
+  for (const x of centers) {
+    const left = x - winW / 2;
+    if (left > cursor) addMesh(parent, new THREE.BoxGeometry(left - cursor, top - sill, thickness), material, (cursor + left) / 2, mid, z, { shadow: false });
+    cursor = x + winW / 2;
+  }
+  if (width / 2 > cursor) addMesh(parent, new THREE.BoxGeometry(width / 2 - cursor, top - sill, thickness), material, (cursor + width / 2) / 2, mid, z, { shadow: false });
+}
+
+function addFacadeUpperZ(parent, x, depth, height, thickness, material, openingTop) {
+  const sill = 6.3;
+  const top = 8.0;
+  const mid = (sill + top) / 2;
+  const winD = 1.08;
+  addMesh(parent, new THREE.BoxGeometry(thickness, sill - openingTop, depth), material, x, (openingTop + sill) / 2, 0, { shadow: false });
+  addMesh(parent, new THREE.BoxGeometry(thickness, height - top, depth), material, x, (top + height) / 2, 0, { shadow: false });
+  const centers = [];
+  for (let i = -3; i <= 3; i++) centers.push(i * 2.2);
+  let cursor = -depth / 2;
+  for (const z of centers) {
+    const near = z - winD / 2;
+    if (near > cursor) addMesh(parent, new THREE.BoxGeometry(thickness, top - sill, near - cursor), material, x, mid, (cursor + near) / 2, { shadow: false });
+    cursor = z + winD / 2;
+  }
+  if (depth / 2 > cursor) addMesh(parent, new THREE.BoxGeometry(thickness, top - sill, depth / 2 - cursor), material, x, mid, (cursor + depth / 2) / 2, { shadow: false });
+}
+
+function addUpperWindowsX(parent, width, height, thickness, glassMat, openingTop) {
+  const sill = 6.3;
+  const top = 8.0;
+  const mid = (sill + top) / 2;
+  const winW = 1.08;
+  addMesh(parent, new THREE.BoxGeometry(width, sill - openingTop, thickness), wallMat, 0, (openingTop + sill) / 2, 0);
+  addMesh(parent, new THREE.BoxGeometry(width, height - top, thickness), wallMat, 0, (top + height) / 2, 0);
+  const centers = [];
+  for (let i = -4; i <= 4; i++) if (i !== 0) centers.push(i * 2.35);
+  let cursor = -width / 2;
+  for (const x of centers) {
+    const left = x - winW / 2;
+    if (left > cursor) addMesh(parent, new THREE.BoxGeometry(left - cursor, top - sill, thickness), wallMat, (cursor + left) / 2, mid, 0);
+    const glass = addMesh(parent, new THREE.BoxGeometry(winW, top - sill - 0.08, 0.03), glassMat, x, mid, 0, { shadow: false });
+    glass.renderOrder = 2;
+    addMesh(parent, new THREE.BoxGeometry(winW + 0.1, 0.06, thickness + 0.04), frameDark, x, top - 0.02, 0, { shadow: false });
+    addMesh(parent, new THREE.BoxGeometry(winW + 0.1, 0.06, thickness + 0.04), frameDark, x, sill + 0.02, 0, { shadow: false });
+    cursor = x + winW / 2;
+  }
+  if (width / 2 > cursor) addMesh(parent, new THREE.BoxGeometry(width / 2 - cursor, top - sill, thickness), wallMat, (cursor + width / 2) / 2, mid, 0);
+}
+
+function addUpperWindowsZ(parent, x, depth, height, thickness, glassMat, openingTop) {
+  const sill = 6.3;
+  const top = 8.0;
+  const mid = (sill + top) / 2;
+  const winD = 1.08;
+  addMesh(parent, new THREE.BoxGeometry(thickness, sill - openingTop, depth), wallMat, x, (openingTop + sill) / 2, 0);
+  addMesh(parent, new THREE.BoxGeometry(thickness, height - top, depth), wallMat, x, (top + height) / 2, 0);
+  const centers = [];
+  for (let i = -3; i <= 3; i++) centers.push(i * 2.2);
+  let cursor = -depth / 2;
+  for (const z of centers) {
+    const near = z - winD / 2;
+    if (near > cursor) addMesh(parent, new THREE.BoxGeometry(thickness, top - sill, near - cursor), wallMat, x, mid, (cursor + near) / 2);
+    const glass = addMesh(parent, new THREE.BoxGeometry(0.03, top - sill - 0.08, winD), glassMat, x, mid, z, { shadow: false });
+    glass.renderOrder = 2;
+    cursor = z + winD / 2;
+  }
+  if (depth / 2 > cursor) addMesh(parent, new THREE.BoxGeometry(thickness, top - sill, depth / 2 - cursor), wallMat, x, mid, (cursor + depth / 2) / 2);
+}
+
 function buildWindowWallX(parent, z, width, height, thickness, glassMat, feature = true, inward = 1, doorway = 0) {
   // Wall running along X. `feature` keeps a solid center bay (whiteboard / door).
   // `inward` is +1 when local +Z faces the room (north) and -1 on the south wall.
   const sillH = 0.52;
-  const openingTop = Math.min(height - 1.05, 4.85);
+  const openingTop = Math.min(height - 1.05, 4.28);
   const headerH = height - openingTop;
   const openingBottom = sillH;
   const sideH = openingTop - openingBottom;
   const sideY = openingBottom + sideH / 2;
 
   addMesh(parent, new THREE.BoxGeometry(width, sillH, thickness), wallMat, 0, sillH / 2, z);
-  addMesh(parent, new THREE.BoxGeometry(width, headerH, thickness), wallMat, 0, height - headerH / 2, z);
+  addUpperWindowsX(parent, width, height, thickness, glassMat, openingTop);
   addMesh(parent, new THREE.BoxGeometry(width + 0.06, 0.08, thickness + 0.06), trimMat, 0, height + 0.04, z, { shadow: false });
 
   const pierW = 0.72;
@@ -773,14 +853,14 @@ function buildWindowWallX(parent, z, width, height, thickness, glassMat, feature
 
 function buildWindowWallZ(parent, x, height, depth, thickness, glassMat, inward = 1) {
   const sillH = 0.52;
-  const openingTop = Math.min(height - 1.05, 4.85);
+  const openingTop = Math.min(height - 1.05, 4.28);
   const headerH = height - openingTop;
   const openingBottom = sillH;
   const sideH = openingTop - openingBottom;
   const sideY = openingBottom + sideH / 2;
 
   addMesh(parent, new THREE.BoxGeometry(thickness, sillH, depth), wallMat, x, sillH / 2, 0);
-  addMesh(parent, new THREE.BoxGeometry(thickness, headerH, depth), wallMat, x, height - headerH / 2, 0);
+  addUpperWindowsZ(parent, x, depth, height, thickness, glassMat, openingTop);
   addMesh(parent, new THREE.BoxGeometry(thickness + 0.06, 0.08, depth + 0.06), trimMat, x, height + 0.04, 0, { shadow: false });
 
   const pierD = 1.45;
@@ -1113,7 +1193,7 @@ function buildLamp(parent, x, z) {
   const g = new THREE.Group();
   g.position.set(x, 0, z);
   parent.add(g);
-  const ceiling = ROOM.ceilingY - 0.04;
+  const ceiling = FLOOR2_Y - 0.18;
   const shadeY = 2.18;
   const rodH = Math.max(0.4, ceiling - shadeY);
   addMesh(g, new THREE.CylinderGeometry(0.018, 0.018, rodH, 8), frameDark, 0, shadeY + rodH / 2, 0, { shadow: false });
@@ -1457,7 +1537,7 @@ function buildBuildingShell(scene) {
 
   // Outer cladding frames the large windows without covering the glass.
   const sillH = 0.52;
-  const openingTop = Math.min(h - 1.05, 4.85);
+  const openingTop = Math.min(h - 1.05, 4.28);
   const headerH = h - openingTop;
   const sideH = openingTop - sillH;
   const sideY = sillH + sideH / 2;
@@ -1469,7 +1549,7 @@ function buildBuildingShell(scene) {
   for (const zFace of [ROOM.minZ - skin / 2, ROOM.maxZ + skin / 2]) {
     const southFace = zFace > 0;
     addMesh(shell, new THREE.BoxGeometry(w + 0.16, sillH, skin), facadeShell, 0, sillH / 2, zFace, { shadow: false });
-    addMesh(shell, new THREE.BoxGeometry(w + 0.16, headerH, skin), facadeShell, 0, h - headerH / 2, zFace, { shadow: false });
+    addFacadeUpperX(shell, w + 0.16, h, skin, zFace, facadeShell, openingTop);
     addMesh(shell, new THREE.BoxGeometry(pierW, sideH, skin), facadeShell, -w / 2 + pierW / 2, sideY, zFace, { shadow: false });
     if (southFace) {
       const doorW = 2.2;
@@ -1490,7 +1570,7 @@ function buildBuildingShell(scene) {
   const glassD = d - pierD * 2;
   for (const xFace of [ROOM.minX - skin / 2, ROOM.maxX + skin / 2]) {
     addMesh(shell, new THREE.BoxGeometry(skin, sillH, d + 0.16), facadeShell, xFace, sillH / 2, 0, { shadow: false });
-    addMesh(shell, new THREE.BoxGeometry(skin, headerH, d + 0.16), facadeShell, xFace, h - headerH / 2, 0, { shadow: false });
+    addFacadeUpperZ(shell, xFace, d + 0.16, h, skin, facadeShell, openingTop);
     addMesh(shell, new THREE.BoxGeometry(skin, sideH, pierD), facadeShell, xFace, sideY, -d / 2 + pierD / 2, { shadow: false });
     addMesh(shell, new THREE.BoxGeometry(skin, sideH, pierD), facadeShell, xFace, sideY, d / 2 - pierD / 2, { shadow: false });
     addMesh(shell, new THREE.BoxGeometry(skin + 0.08, 0.1, glassD + 0.22), trimMat, xFace, sillH, 0, { shadow: false });
@@ -1507,10 +1587,10 @@ function buildBuildingShell(scene) {
   for (const [px, pz] of [[ROOM.minX, ROOM.minZ], [ROOM.minX, ROOM.maxZ], [ROOM.maxX, ROOM.minZ], [ROOM.maxX, ROOM.maxZ]]) {
     addMesh(shell, new THREE.BoxGeometry(0.38, h, 0.38), trimMat, px, h / 2, pz, { shadow: false });
   }
-  addMesh(shell, new THREE.BoxGeometry(w + 0.2, 0.12, 0.08), trimMat, 0, 5.15, ROOM.minZ - out, { shadow: false });
-  addMesh(shell, new THREE.BoxGeometry(w + 0.2, 0.12, 0.08), trimMat, 0, 5.15, ROOM.maxZ + out, { shadow: false });
-  addMesh(shell, new THREE.BoxGeometry(0.08, 0.12, d + 0.2), trimMat, ROOM.minX - out, 5.15, 0, { shadow: false });
-  addMesh(shell, new THREE.BoxGeometry(0.08, 0.12, d + 0.2), trimMat, ROOM.maxX + out, 5.15, 0, { shadow: false });
+  addMesh(shell, new THREE.BoxGeometry(w + 0.2, 0.12, 0.08), trimMat, 0, 4.72, ROOM.minZ - out, { shadow: false });
+  addMesh(shell, new THREE.BoxGeometry(w + 0.2, 0.12, 0.08), trimMat, 0, 4.72, ROOM.maxZ + out, { shadow: false });
+  addMesh(shell, new THREE.BoxGeometry(0.08, 0.12, d + 0.2), trimMat, ROOM.minX - out, 4.72, 0, { shadow: false });
+  addMesh(shell, new THREE.BoxGeometry(0.08, 0.12, d + 0.2), trimMat, ROOM.maxX + out, 4.72, 0, { shadow: false });
 
   // Upper-floor windows so the street facade stays finished above the big openings.
   const upperGlass = new THREE.MeshStandardMaterial({
@@ -1523,16 +1603,16 @@ function buildBuildingShell(scene) {
   for (const zFace of [ROOM.minZ - 0.05, ROOM.maxZ + 0.05]) {
     for (let i = -4; i <= 4; i++) {
       if (i === 0) continue;
-      addMesh(shell, new THREE.BoxGeometry(1.28, 1.48, 0.06), frameDark, i * 2.35, 6.55, zFace, { shadow: false });
-      addMesh(shell, new THREE.BoxGeometry(1.08, 1.28, 0.05), upperGlass, i * 2.35, 6.55, zFace + Math.sign(zFace) * 0.02, { shadow: false });
-      addMesh(shell, new THREE.BoxGeometry(1.28, 0.08, 0.08), trimMat, i * 2.35, 5.76, zFace, { shadow: false });
+      addMesh(shell, new THREE.BoxGeometry(1.28, 1.7, 0.06), frameDark, i * 2.35, 7.15, zFace, { shadow: false });
+      addMesh(shell, new THREE.BoxGeometry(1.08, 1.5, 0.05), upperGlass, i * 2.35, 7.15, zFace + Math.sign(zFace) * 0.02, { shadow: false });
+      addMesh(shell, new THREE.BoxGeometry(1.28, 0.08, 0.08), trimMat, i * 2.35, 6.22, zFace, { shadow: false });
     }
   }
   for (const xFace of [ROOM.minX - 0.05, ROOM.maxX + 0.05]) {
     for (let i = -3; i <= 3; i++) {
-      addMesh(shell, new THREE.BoxGeometry(0.06, 1.48, 1.28), frameDark, xFace, 6.55, i * 2.2, { shadow: false });
-      addMesh(shell, new THREE.BoxGeometry(0.05, 1.28, 1.08), upperGlass, xFace + Math.sign(xFace) * 0.02, 6.55, i * 2.2, { shadow: false });
-      addMesh(shell, new THREE.BoxGeometry(0.08, 0.08, 1.28), trimMat, xFace, 5.76, i * 2.2, { shadow: false });
+      addMesh(shell, new THREE.BoxGeometry(0.06, 1.7, 1.28), frameDark, xFace, 7.15, i * 2.2, { shadow: false });
+      addMesh(shell, new THREE.BoxGeometry(0.05, 1.5, 1.08), upperGlass, xFace + Math.sign(xFace) * 0.02, 7.15, i * 2.2, { shadow: false });
+      addMesh(shell, new THREE.BoxGeometry(0.08, 0.08, 1.28), trimMat, xFace, 6.22, i * 2.2, { shadow: false });
     }
   }
 
@@ -2003,11 +2083,11 @@ export const HANGOUT_SPOTS = [
   { id: "couch-a", kind: "couch", label: "on the couch", x: 11.02, y: 0.1, z: 6.0, yaw: FACE_NX - 0.18 },
   { id: "couch-b", kind: "couch", label: "on the couch", x: 11.02, y: 0.1, z: 6.9, yaw: FACE_NX + 0.18 },
   // Kitchenette on the west wall.
-  { id: "coffee-a", kind: "coffee", label: "getting coffee", x: -9.55, y: 0, z: -0.15, yaw: FACE_NX },
-  { id: "coffee-b", kind: "coffee", label: "coffee chat", x: -9.5, y: 0, z: -1.15, yaw: FACE_NX + 0.4 },
-  // Water cooler on the west wall, south of the kitchenette.
-  { id: "cooler-a", kind: "cooler", label: "water cooler", x: -9.6, y: 0, z: 2.45, yaw: FACE_NX - 0.35 },
-  { id: "cooler-b", kind: "cooler", label: "water cooler", x: -9.55, y: 0, z: 3.3, yaw: FACE_NX + 0.4 },
+  { id: "coffee-a", kind: "coffee", label: "getting coffee", x: -9.45, y: 0, z: -2.45, yaw: FACE_NX },
+  { id: "coffee-b", kind: "coffee", label: "coffee chat", x: -9.4, y: 0, z: -3.35, yaw: FACE_NX + 0.4 },
+  // Water cooler moved to the east wall so the west stair stays clear.
+  { id: "cooler-a", kind: "cooler", label: "water cooler", x: 10.35, y: 0, z: 1.15, yaw: FACE_PX - 0.35 },
+  { id: "cooler-b", kind: "cooler", label: "water cooler", x: 10.3, y: 0, z: 2.05, yaw: FACE_PX + 0.4 },
   // Sprint whiteboard on the north wall, south of the solid center bay.
   { id: "whiteboard-a", kind: "whiteboard", label: "sprint board", x: -0.25, y: 0, z: -6.55, yaw: FACE_NZ + 0.1 },
   { id: "whiteboard-b", kind: "whiteboard", label: "sprint board", x: 0.95, y: 0, z: -6.55, yaw: FACE_NZ - 0.1 },
@@ -2071,10 +2151,10 @@ function buildNav(slots) {
   nodes["couch-b"] = [11.02, 6.9];
   nodes.le = [10.35, 5.2];
   nodes.ls = [9.05, 5.2];
-  nodes["coffee-a"] = [-9.55, -0.15];
-  nodes["coffee-b"] = [-9.5, -1.15];
-  nodes["cooler-a"] = [-9.6, 2.45];
-  nodes["cooler-b"] = [-9.55, 3.3];
+  nodes["coffee-a"] = [-9.45, -2.45];
+  nodes["coffee-b"] = [-9.4, -3.35];
+  nodes["cooler-a"] = [10.35, 1.15];
+  nodes["cooler-b"] = [10.3, 2.05];
   nodes["whiteboard-a"] = [-0.25, -6.55];
   nodes["whiteboard-b"] = [0.95, -6.55];
   nodes["bookcase-a"] = [7.55, -6.55];
@@ -2086,8 +2166,8 @@ function buildNav(slots) {
     ["couch-a", "couch-b"],
     ["coffee-a", "wm0"],
     ["coffee-b", "wm0"], ["coffee-b", "coffee-a"],
-    ["cooler-a", "wm0"], ["cooler-a", "wf0"],
-    ["cooler-b", "wf0"], ["cooler-b", "cooler-a"],
+    ["cooler-a", "wm6"], ["cooler-a", "wf6"],
+    ["cooler-b", "wf6"], ["cooler-b", "cooler-a"],
     ["whiteboard-a", "wb3"], ["whiteboard-b", "wb3"],
     ["bookcase-a", "wb5"], ["bookcase-b", "wb6"],
     ["lounge-a", "ls"], ["lounge-b", "lounge-a"],
@@ -2179,6 +2259,8 @@ export function createOffice(scene) {
   const shell = buildBuildingShell(scene);
   const exterior = buildExterior(scene);
   const movers = exterior.movers || [];
+  const upstairs = buildUpstairs(scene);
+  const crowd = createCrowd(scene);
 
   // Baseboards on all four walls
   addMesh(room, new THREE.BoxGeometry(roomW - 0.2, 0.11, 0.06), trimMat, roomCX, 0.055, ROOM.minZ + thick + 0.02, { shadow: false });
@@ -2214,9 +2296,9 @@ export function createOffice(scene) {
 
   // Perimeter office zones, kept off the cubicle rows and walk lanes
   const serverLeds = buildServerRack(room, -10.7, -8.35);
-  const steamAnchor = buildCoffeeBar(room, -11.42, -0.55);
+  const steamAnchor = buildCoffeeBar(room, -11.15, -2.85);
   const steam = buildSteam(room, steamAnchor);
-  buildCooler(room, -11.28, 2.85);
+  buildCooler(room, 11.15, 1.55);
   buildBookshelf(room, 8.35, -8.72);
   buildBookshelf(room, -8.5, 8.68, Math.PI);
   buildLoungeNook(room, 10.6, 6.45);
@@ -2225,14 +2307,14 @@ export function createOffice(scene) {
   buildFloorLamp(room, 11.35, 4.55);
 
   // Tall corner plants, floor planters, and shelf greenery
-  buildLushPlant(room, -10.85, 7.85, 1.25, false);
+  buildLushPlant(room, -8.85, 7.55, 1.15, false);
   buildLushPlant(room, 10.9, -7.9, 1.15, true);
   buildLushPlant(room, -10.8, -7.7, 1.05, false);
   buildLushPlant(room, 10.85, 8.15, 0.95, true);
   buildLushPlant(room, 3.9, -8.35, 0.82, false);
   buildFloorPlanter(room, -6.2, 8.15, 1.05);
   buildFloorPlanter(room, 1.6, -8.2, 0.95);
-  buildFloorPlanter(room, -10.7, 5.4, 0.9);
+  buildFloorPlanter(room, -8.7, 5.15, 0.9);
 
   // Overhead warm pendant lamps along the middle aisle
   buildLamp(room, -4.4, -0.35);
@@ -2325,6 +2407,7 @@ export function createOffice(scene) {
         if (car.mesh.position.z < car.min) car.mesh.position.z = car.max;
       }
     }
+    crowd.update(dt);
     applyHour(readSceneHour());
     if (exterior.stars.visible) {
       const night = 1 - daylightAmount(readSceneHour());
@@ -2353,11 +2436,48 @@ export function createOffice(scene) {
     ceiling.visible = !hidden;
     shell.roof.visible = !hidden;
   };
+  slots.setView = ({ floor = 1, walk = false, austinY = 0 } = {}) => {
+    const onUpper = walk && austinY > 2.2;
+    shell.roof.visible = !(walk || floor === 2 || floor === 1);
+    ceiling.visible = !(walk || floor === 2);
+    upstairs.floor2.visible = walk || floor === 2;
+    upstairs.stairs.visible = true;
+    upstairs.ceiling.visible = floor === 2 ? false : !onUpper;
+    if (walk && !onUpper) {
+      // Floor 1 walk keeps the mezzanine overhead, and hides the roof.
+      shell.roof.visible = false;
+      ceiling.visible = false;
+      upstairs.floor2.visible = true;
+      upstairs.ceiling.visible = false;
+    }
+    if (onUpper) {
+      shell.roof.visible = false;
+      ceiling.visible = false;
+      upstairs.ceiling.visible = false;
+    }
+    if (!walk && floor === 1) {
+      upstairs.floor2.visible = false;
+      shell.roof.visible = false;
+      ceiling.visible = false;
+    }
+    if (!walk && floor === 2) {
+      upstairs.floor2.visible = true;
+      shell.roof.visible = false;
+      ceiling.visible = false;
+      upstairs.ceiling.visible = false;
+    }
+  };
 
   slots.colliders = exterior.colliders;
-  slots.hangoutSpots = HANGOUT_SPOTS.map((spot) => ({ ...spot }));
-  slots.nav = buildNav(slots);
+  slots.hangoutSpots = HANGOUT_SPOTS.concat(FLOOR2_SPOTS).map((spot) => ({ ...spot }));
+  const nav = buildNav(slots);
+  const upper = floor2Nav();
+  Object.assign(nav.nodes, upper.nodes);
+  nav.edges.push(...upper.edges);
+  Object.assign(nav.spotLinks, upper.spotLinks);
+  slots.nav = nav;
   slots.room = ROOM;
+  slots.floor2Y = FLOOR2_Y;
 
   return slots;
 }

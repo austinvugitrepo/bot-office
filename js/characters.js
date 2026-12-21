@@ -738,7 +738,7 @@ function teardropGeometry() {
  * body; the group is still at the origin, so the hit point is local.
  * `tilt` stays 0 via EYE_PILL, and the pair is mirrored across x = 0.
  */
-function addFrontEyes(group, materials, xs, y) {
+function addFrontEyes(group, materials, xs, y, tilt = 0, color = 0xffffff) {
   group.updateMatrixWorld(true);
   const placed = [];
   for (const x of xs) {
@@ -767,8 +767,9 @@ function addFrontEyes(group, materials, xs, y) {
       point: hit.point,
       normal: hit.normal,
       gap: 0.008,
-      color: 0xffffff,
       ...EYE_PILL,
+      color,
+      tilt,
     });
   }
 }
@@ -890,40 +891,33 @@ function makeArtist() {
   const group = new THREE.Group();
   group.name = "avatar-artist";
   const materials = [];
-  const bodyMat = glossyBody(0x7c3aed);
+
+  // Same glossy sphere and eye placement as Grok, in Artist's purple.
+  const bodyMat = new THREE.MeshPhysicalMaterial({
+    color: 0x7c3aed,
+    roughness: 0.08,
+    metalness: 0.05,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.05,
+    reflectivity: 1.0,
+  });
   materials.push(bodyMat);
-  // Soft diamond, matching the HUD blob and distinct from the squircles.
-  const diamond = [
-    new THREE.Vector2(0, 0.4),
-    new THREE.Vector2(0.32, 0),
-    new THREE.Vector2(0, -0.4),
-    new THREE.Vector2(-0.32, 0),
-  ];
-  const geo = extrudeShape(roundedPolygon(diamond, 0.12), 0.28, 0.055, 8);
-  fitGeometry(geo, 0.62, 0.72, 0.48, true);
-  group.add(new THREE.Mesh(geo, bodyMat));
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.35, 36, 28), bodyMat);
+  group.add(body);
 
-  // Small paintbrush tucked at the right shoulder so the rig reads as an artist.
-  const handleMat = new THREE.MeshStandardMaterial({ color: 0x8d5a32, roughness: 0.62, metalness: 0.04 });
-  const ferruleMat = new THREE.MeshStandardMaterial({ color: 0xd8a84e, roughness: 0.32, metalness: 0.7 });
-  const bristleMat = new THREE.MeshStandardMaterial({ color: 0xff7a45, roughness: 0.55, metalness: 0.02 });
-  materials.push(handleMat, ferruleMat, bristleMat);
-  const brush = new THREE.Group();
-  brush.position.set(0.28, 0.16, 0.08);
-  brush.rotation.z = -0.7;
-  brush.rotation.x = 0.25;
-  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, 0.22, 8), handleMat);
-  brush.add(handle);
-  const ferrule = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.018, 0.04, 8), ferruleMat);
-  ferrule.position.y = 0.12;
-  brush.add(ferrule);
-  const bristles = new THREE.Mesh(new THREE.ConeGeometry(0.024, 0.07, 8), bristleMat);
-  bristles.position.y = 0.17;
-  brush.add(bristles);
-  group.add(brush);
+  for (const dir of frontEyeDirs()) {
+    const normal = dir.clone().normalize();
+    const point = normal.clone().multiplyScalar(0.35);
+    addEyePill(group, materials, {
+      point,
+      normal,
+      gap: 0.008,
+      color: 0xffffff,
+      ...EYE_PILL,
+    });
+  }
 
-  addFrontEyes(group, materials, [-0.1, 0.1], 0.02);
-  return { group, materials, baseRadius: 0.34 };
+  return { group, materials, baseRadius: 0.35 };
 }
 
 const MODELS = {
@@ -1249,6 +1243,33 @@ export function createCharacter(bot, slot, audience) {
         rx = -0.08 + Math.sin(time * 1.1 + phase) * 0.05;
         ry = Math.sin(time * 0.4 + phase) * 0.18;
         bob = Math.sin(time * 1.4 + phase) * 0.03;
+      } else if (k === "stretch") {
+        const wave = Math.sin(time * 1.4 + phase);
+        sy = 1.08 + wave * 0.08;
+        sx = 1 / Math.sqrt(sy);
+        rx = -0.12 + wave * 0.06;
+        lift = Math.max(0, wave) * 0.08;
+      } else if (k === "chat") {
+        ry = Math.sin(time * 1.6 + phase) * 0.42;
+        rx = Math.sin(time * 2.2 + phase) * 0.08;
+        bob = Math.sin(time * 1.3 + phase) * 0.03;
+      } else if (k === "bounce") {
+        lift = Math.abs(Math.sin(time * 3.1 + phase)) * 0.16;
+        rz = Math.sin(time * 3.1 + phase) * 0.12;
+        sy = 1 + Math.sin(time * 3.1 + phase) * 0.06;
+      } else if (k === "snack") {
+        const b = Math.abs(Math.sin(time * 2.6 + phase));
+        lift = b * 0.08;
+        rx = 0.1 + Math.max(0, Math.sin(time * 1.4 + phase)) * 0.18;
+        ry = Math.sin(time * 0.8 + phase) * 0.2;
+      } else if (k === "arcade") {
+        ry = Math.sin(time * 4.2 + phase) * 0.16;
+        rx = -0.08 + Math.sin(time * 5.1 + phase) * 0.05;
+        lift = Math.abs(Math.sin(time * 3.4 + phase)) * 0.07;
+      } else if (k === "rail") {
+        rx = -0.16 + Math.sin(time * 0.7 + phase) * 0.04;
+        ry = Math.sin(time * 0.45 + phase) * 0.28;
+        bob = Math.sin(time * 1.1 + phase) * 0.02;
       } else {
         // Lounge: cheerful idle bounce and look-around.
         lift = Math.abs(Math.sin(time * 2.2 + phase)) * 0.1;

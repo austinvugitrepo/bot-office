@@ -64,7 +64,7 @@ const GEAR_SVG = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="t
  * }} handlers
  */
 export function createHud(handlers) {
-  const { onFocus, onRecenter, onWalk, onStatusUrlChange } = handlers;
+  const { onFocus, onRecenter, onWalk, onFloor, onStatusUrlChange } = handlers;
   const root = document.createElement("aside");
   root.id = "hud";
   root.innerHTML = `
@@ -78,6 +78,8 @@ export function createHud(handlers) {
         <div class="header-actions">
           <button type="button" id="hud-recenter">Recenter</button>
           <button type="button" id="hud-walk" aria-pressed="false">Walk</button>
+          <button type="button" id="hud-floor1" aria-pressed="true">Floor 1</button>
+          <button type="button" id="hud-floor2" aria-pressed="false">Floor 2</button>
           <button type="button" id="hud-gear" aria-expanded="false" aria-controls="hud-settings" aria-label="Settings">${GEAR_SVG}</button>
           <button type="button" id="hud-toggle" aria-expanded="true" aria-controls="hud-body">Hide</button>
         </div>
@@ -138,6 +140,10 @@ export function createHud(handlers) {
   root.querySelector("#hud-recenter").addEventListener("click", () => onRecenter());
   const walkBtn = root.querySelector("#hud-walk");
   walkBtn.addEventListener("click", () => onWalk());
+  const floor1Btn = root.querySelector("#hud-floor1");
+  const floor2Btn = root.querySelector("#hud-floor2");
+  floor1Btn.addEventListener("click", () => onFloor?.(1));
+  floor2Btn.addEventListener("click", () => onFloor?.(2));
 
   function setWalk(on) {
     walkBtn.setAttribute("aria-pressed", on ? "true" : "false");
@@ -265,6 +271,12 @@ export function createHud(handlers) {
       render();
     },
     setWalk,
+    setFloor(floor) {
+      floor1Btn.setAttribute("aria-pressed", floor === 1 ? "true" : "false");
+      floor2Btn.setAttribute("aria-pressed", floor === 2 ? "true" : "false");
+      floor1Btn.classList.toggle("active", floor === 1);
+      floor2Btn.classList.toggle("active", floor === 2);
+    },
     setCollapsed,
     setSource(meta) {
       const source = meta?.source;

@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { ROOM, deskPositions } from "./office.js";
+import { FLOOR2_Y, groundHeight, inStairHole, onStair, upstairsColliders } from "./upstairs.js";
 
 const RADIUS = 0.34;
 const WALK_SPEED = 3.4;
@@ -86,16 +87,19 @@ function officeColliders() {
 
   for (const { x, z } of deskPositions()) {
     // Desk yaw is π, so local +Z (the open side) faces world -Z.
-    boxes.push({ minX: x - 0.98, maxX: x + 0.98, minZ: z + 0.86, maxZ: z + 1.02 });
-    boxes.push({ minX: x - 1.02, maxX: x - 0.82, minZ: z - 0.7, maxZ: z + 1.0 });
-    boxes.push({ minX: x + 0.82, maxX: x + 1.02, minZ: z - 0.7, maxZ: z + 1.0 });
-    boxes.push({ minX: x - 0.72, maxX: x + 0.72, minZ: z - 0.42, maxZ: z + 0.28 });
+    boxes.push({ minX: x - 0.98, maxX: x + 0.98, minZ: z + 0.86, maxZ: z + 1.02, floor1: true });
+    boxes.push({ minX: x - 1.02, maxX: x - 0.82, minZ: z - 0.7, maxZ: z + 1.0, floor1: true });
+    boxes.push({ minX: x + 0.82, maxX: x + 1.02, minZ: z - 0.7, maxZ: z + 1.0, floor1: true });
+    boxes.push({ minX: x - 0.72, maxX: x + 0.72, minZ: z - 0.42, maxZ: z + 0.28, floor1: true });
   }
+  for (const box of upstairsColliders()) boxes.push(box);
   return boxes;
 }
 
-function hits(x, z, box) {
+function hits(x, z, box, y) {
   if (box.door && Math.abs(x) < 0.92) return false;
+  if (box.floor1 && y > 2.15) return false;
+  if (box.y0 != null && (y + 0.2 < box.y0 || y > box.y1)) return false;
   const cx = Math.max(box.minX, Math.min(x, box.maxX));
   const cz = Math.max(box.minZ, Math.min(z, box.maxZ));
   const dx = x - cx;
@@ -103,10 +107,11 @@ function hits(x, z, box) {
   return dx * dx + dz * dz < RADIUS * RADIUS;
 }
 
-function blocked(x, z, boxes) {
+function blocked(x, z, boxes, y) {
   if (Math.abs(x) > 52 || Math.abs(z) > 52) return true;
+  if (y > 2.15 && inStairHole(x, z) && !onStair(x, z)) return true;
   for (const box of boxes) {
-    if (hits(x, z, box)) return true;
+    if (hits(x, z, box, y)) return true;
   }
   return false;
 }
@@ -237,13 +242,13 @@ export function createWalker(scene, cityColliders) {
   const austin = createAustin();
   scene.add(austin.root);
   const boxes = officeColliders().concat(cityColliders || []);
-  const pos = { x: SPAWN.x, z: SPAWN.z };
+  const pos = { x: SPAWN.x, y: 0, z: SPAWN.z };
   let yaw = Math.PI;
   let stride = 0;
   let active = false;
 
   function place() {
-    austin.root.position.set(pos.x, 0, pos.z);
+    austin.root.position.set(pos.x, pos.y, pos.z);
     austin.root.rotation.y = yaw;
   }
 
@@ -258,6 +263,7 @@ export function createWalker(scene, cityColliders) {
       if (on) {
         pos.x = SPAWN.x;
         pos.z = SPAWN.z;
+        pos.y = 0;
         yaw = Math.PI;
         place();
       }
@@ -285,8 +291,9 @@ export function createWalker(scene, cityColliders) {
         if (moving) {
           const nextX = pos.x + moveX * speed;
           const nextZ = pos.z + moveZ * speed;
-          if (!blocked(nextX, pos.z, boxes)) pos.x = nextX;
-          if (!blocked(pos.x, nextZ, boxes)) pos.z = nextZ;
+          if (!blocked(nextX, pos.z, boxes, pos.y)) pos.x = nextX;
+          if (!blocked(pos.x, nextZ, boxes, pos.y)) pos.z = nextZ;
+          pos.y = groundHeight(pos.x, pos.z, pos.y);
           const targetYaw = Math.atan2(moveX, moveZ);
           let delta = targetYaw - yaw;
           while (delta > Math.PI) delta -= Math.PI * 2;
@@ -313,8 +320,8 @@ export function createWalker(scene, cityColliders) {
         && pos.z > ROOM.minZ + 0.4 && pos.z < ROOM.maxZ - 0.15;
       let camX = pos.x + Math.sin(yaw) * dist;
       let camZ = pos.z + Math.cos(yaw) * dist;
-      let camY = height;
-      let lookY = 1.35;
+      let camY = pos.y + height;
+      let lookY = pos.y + 1.35;
 
       if (inside) {
         // Pull the follow camera in until it is inside the room. A camera left
@@ -348,10 +355,11 @@ export function createWalker(scene, cityColliders) {
             camX = Math.max(minX, Math.min(maxX, pos.x + side * 2.35));
             camZ = Math.max(minZ, Math.min(maxZ, pos.z + Math.min(1.15, maxZ - pos.z)));
           }
-          camY = Math.max(camY, 3.55);
-          lookY = 1.05;
+          camY = Math.max(camY, pos.y + 3.55);
+          lookY = pos.y + 1.05;
         }
-        camY = Math.max(1.65, Math.min(ROOM.ceilingY - 0.4, camY));
+        const ceiling = pos.y > 2.15 ? ROOM.ceilingY : FLOOR2_Y;
+        camY = Math.max(pos.y + 1.65, Math.min(ceiling - 0.35, camY));
       }
 
       camera.position.set(camX, camY, camZ);

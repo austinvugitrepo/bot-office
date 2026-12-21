@@ -24,8 +24,9 @@ const DWELL_MIN = 9;
 const DWELL_MAX = 18;
 
 const INITIAL_ORDER = [
-  "couch-a", "coffee-a", "whiteboard-a", "cooler-a", "bookcase-a", "lounge-a",
-  "couch-b", "coffee-b", "whiteboard-b", "cooler-b", "bookcase-b", "lounge-b",
+  "f2-couch-a", "f2-arcade", "f2-coffee", "couch-a", "coffee-a", "whiteboard-a",
+  "cooler-a", "bookcase-a", "lounge-a", "f2-chat", "couch-b", "coffee-b",
+  "whiteboard-b", "cooler-b", "bookcase-b", "lounge-b", "f2-rail", "f2-snack",
 ];
 
 function deskGate(slotIndex) {
@@ -63,7 +64,7 @@ export function createLife(slots) {
     const pa = NODES[a];
     const pb = NODES[b];
     if (!pa || !pb || !graph.has(a) || !graph.has(b)) continue;
-    const d = Math.hypot(pa[0] - pb[0], pa[1] - pb[1]);
+    const d = Math.hypot(pa[0] - pb[0], pa[1] - pb[1]) + Math.abs((pa[2] || 0) - (pb[2] || 0));
     graph.get(a).push([b, d]);
     graph.get(b).push([a, d]);
   }
@@ -93,10 +94,10 @@ export function createLife(slots) {
     let best = null;
     for (const s of startLinks) {
       const { dist, prev } = dijkstra(s);
-      const sd = Math.hypot(NODES[s][0] - from.x, NODES[s][1] - from.z);
+      const sd = Math.hypot(NODES[s][0] - from.x, NODES[s][1] - from.z) + Math.abs((NODES[s][2] || 0) - from.y);
       for (const e of endLinks) {
         if (!dist.has(e)) continue;
-        const ed = Math.hypot(NODES[e][0] - to.x, NODES[e][1] - to.z);
+        const ed = Math.hypot(NODES[e][0] - to.x, NODES[e][1] - to.z) + Math.abs((NODES[e][2] || 0) - to.y);
         const total = sd + dist.get(e) + ed;
         if (!best || total < best.total) {
           const chain = [];
@@ -110,11 +111,13 @@ export function createLife(slots) {
       }
     }
     const pts = [{ x: from.x, y: from.y, z: from.z }];
-    if (best) for (const id of best.chain) pts.push({ x: NODES[id][0], y: 0, z: NODES[id][1] });
+    if (best) for (const id of best.chain) pts.push({ x: NODES[id][0], y: NODES[id][2] || 0, z: NODES[id][1] });
     pts.push({ x: to.x, y: to.y, z: to.z });
     // Couch seats are raised; keep intermediate lane points on the floor and
     // only lift on the final segment (handled by y interpolation).
-    return pts.filter((p, i) => i === 0 || Math.hypot(p.x - pts[i - 1].x, p.z - pts[i - 1].z) > 0.05);
+    return pts.filter((p, i) => i === 0
+      || Math.hypot(p.x - pts[i - 1].x, p.z - pts[i - 1].z) > 0.05
+      || Math.abs(p.y - pts[i - 1].y) > 0.05);
   }
 
   function linksAt(rec) {
@@ -132,8 +135,13 @@ export function createLife(slots) {
     const free = spots.filter((s) => !s.occupant && s !== rec.lastSpot);
     const pool = free.length ? free : spots.filter((s) => !s.occupant);
     if (!pool.length) return null;
-    const varied = pool.filter((s) => !rec.lastSpot || s.kind !== rec.lastSpot.kind);
-    const list = varied.length ? varied : pool;
+    const upstairs = pool.filter((s) => (s.y || 0) > 2);
+    const downstairs = pool.filter((s) => (s.y || 0) <= 2);
+    const preferUp = upstairs.length && (rec.atSpot ? (rec.atSpot.y || 0) <= 2 : true) && Math.random() < 0.55;
+    const preferDown = downstairs.length && rec.atSpot && (rec.atSpot.y || 0) > 2 && Math.random() < 0.45;
+    const floorPool = preferUp ? upstairs : preferDown ? downstairs : pool;
+    const varied = floorPool.filter((s) => !rec.lastSpot || s.kind !== rec.lastSpot.kind);
+    const list = varied.length ? varied : floorPool;
     return list[Math.floor(Math.random() * list.length)];
   }
 

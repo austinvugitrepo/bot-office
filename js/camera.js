@@ -287,7 +287,7 @@ export const INTERIOR_CAM = {
   minX: -10.85,
   maxX: 10.85,
   minY: 1.55,
-  maxY: 8.16,
+  maxY: 12.1,
   minZ: -7.95,
   maxZ: 7.95,
 };
@@ -296,7 +296,7 @@ export const INTERIOR_TARGET = {
   minX: -9.2,
   maxX: 9.2,
   minY: 0.35,
-  maxY: 1.9,
+  maxY: 6.4,
   minZ: -6.9,
   maxZ: 6.7,
 };
@@ -391,19 +391,20 @@ export const STREET_EYE = 1.72;
  * @param {{ width: number, height: number, sheetCover?: number }} viewport
  * @param {THREE.Vector3} [direction]
  */
-export function solveOfficeFrame(viewport, direction) {
+export function solveOfficeFrame(viewport, direction, floor = 1) {
   const width = Math.max(viewport.width || 1, 1);
   const height = Math.max(viewport.height || 1, 1);
   const profile = roomProfile(width, height, viewport.sheetCover || 0);
   const offset = roomViewOffset(profile, width, height);
   const narrow = width <= SHEET_MAX_WIDTH;
 
+  const upper = floor === 2;
   const lookTarget = narrow
-    ? new THREE.Vector3(0.15, 0.7, 0.55)
-    : new THREE.Vector3(0.15, 0.85, 0.7);
+    ? new THREE.Vector3(upper ? -0.2 : 0.15, upper ? 5.2 : 0.7, upper ? 0.3 : 0.55)
+    : new THREE.Vector3(upper ? -0.4 : 0.15, upper ? 5.15 : 0.85, upper ? 0.35 : 0.7);
   const position = narrow
-    ? new THREE.Vector3(-8.2, 8.28, 8.55)
-    : new THREE.Vector3(0.2, 8.34, 8.96);
+    ? new THREE.Vector3(upper ? -6.2 : -8.2, upper ? 9.5 : 8.28, upper ? 7.5 : 8.55)
+    : new THREE.Vector3(upper ? 4.6 : 0.2, upper ? 9.35 : 8.34, upper ? 8.15 : 8.96);
 
   if (direction && direction.lengthSq() > 1e-8) {
     const dir = direction.clone().normalize();
@@ -448,11 +449,14 @@ export function solveInteriorFocus(anchor, viewport, direction) {
   const profile = roomProfile(width, height, viewport.sheetCover || 0);
   const offset = roomViewOffset(profile, width, height);
   const lookTarget = anchor.clone();
-  lookTarget.y = Math.max(0.7, Math.min(1.4, lookTarget.y));
+  const upstairs = lookTarget.y > 3;
+  lookTarget.y = upstairs
+    ? Math.max(5.1, Math.min(6.2, lookTarget.y))
+    : Math.max(0.7, Math.min(1.4, lookTarget.y));
   clampVec(lookTarget, INTERIOR_TARGET);
   const dir = direction && direction.lengthSq() > 1e-8 ? direction.clone().normalize() : OFFICE_DIR.clone();
   const position = lookTarget.clone().addScaledVector(dir, 4.4);
-  position.y = Math.max(position.y, 3.15);
+  position.y = Math.max(position.y, upstairs ? 7.4 : 3.15);
   clampVec(position, INTERIOR_CAM);
   return {
     position,

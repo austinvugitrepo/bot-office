@@ -16,6 +16,7 @@ import {
 import { ROOM, readSceneHour } from "./office.js";
 import { createLife } from "./life.js";
 import { createWalker, createWalkControls } from "./walk.js";
+import { groundHeight } from "./upstairs.js";
 
 /**
  * Bootstrap: renderer, orbit controls, desk assignment, and the status poll.
@@ -70,6 +71,7 @@ const byId = new Map();
 
 let autoFrame = true;
 let walkMode = false;
+let viewFloor = 1;
 const walker = createWalker(scene, slots.colliders);
 const walkControls = createWalkControls();
 let cameraTween = null;
@@ -165,7 +167,7 @@ function viewportOpts() {
 
 // v1.2: the default / Recenter view frames the whole contained office.
 function frameTo(_positions) {
-  const solution = solveOfficeFrame(viewportOpts());
+  const solution = solveOfficeFrame(viewportOpts(), null, viewFloor);
   applyFrame(camera, controls, solution);
   audience.copy(camera.position);
   updateZoomLimit();
@@ -198,15 +200,26 @@ function cameraInsideOffice() {
 }
 
 function updateCutaway() {
-  if (!slots.setCutaway) return;
-  if (walkMode) {
-    slots.setCutaway(walker.insideOffice());
-    return;
+  const austinY = walkMode ? walker.position.y : 0;
+  if (walkMode && austinY > 2.2) viewFloor = 2;
+  else if (walkMode) viewFloor = 1;
+  slots.setView?.({ floor: viewFloor, walk: walkMode, austinY });
+  hud?.setFloor(viewFloor);
+  for (const character of occupied) {
+    if (!character) continue;
+    const upstairsBot = character.root.position.y > 2.2;
+    character.root.visible = walkMode || viewFloor === 2 || !upstairsBot;
   }
-  const dist = camera.position.distanceTo(controls.target);
-  const closeOverhead = camera.position.y > 5.5 && dist < 28
-    && Math.hypot(controls.target.x, controls.target.z) < 16;
-  slots.setCutaway(cameraInsideOffice() || closeOverhead);
+}
+
+function setFloor(floor) {
+  if (walkMode) setWalkMode(false);
+  viewFloor = floor === 2 ? 2 : 1;
+  autoFrame = true;
+  focus = null;
+  cameraTween = null;
+  frameTo(currentPositions());
+  updateCutaway();
 }
 
 function beginTween(solution, duration = 0.9) {
@@ -322,9 +335,15 @@ function focusBot(id) {
   focus = null;
   cameraTween = null;
   const index = occupied.indexOf(character);
-  const anchor = index >= 0 ? slots[index].position : focusPoint;
+  const anchor = index >= 0 ? slots[index].position.clone() : focusPoint;
   character.focusPoint(anchor);
-  anchor.y = Math.max(0.6, anchor.y - 0.5);
+  if (character.root.position.y > 2.2) {
+    viewFloor = 2;
+    anchor.y = character.root.position.y + 0.7;
+  } else {
+    viewFloor = 1;
+    anchor.y = Math.max(0.6, anchor.y - 0.5);
+  }
   const fromOffset = camera.position.clone().sub(controls.target);
   const direction = fromOffset.lengthSq() > 0.25 ? fromOffset : null;
   const solution = solveInteriorFocus(anchor, viewportOpts(), direction);
@@ -399,6 +418,7 @@ const hud = createHud({
   onFocus: focusBot,
   onRecenter: recenter,
   onWalk: toggleWalk,
+  onFloor: setFloor,
   onStatusUrlChange() {
     subscription?.refresh();
   },
@@ -436,6 +456,7 @@ window.setTimeout(() => {
 }, 8000);
 
 resize();
+updateCutaway();
 window.addEventListener("resize", resize);
 
 const clock = new THREE.Clock();
@@ -470,7 +491,15 @@ function animate() {
 }
 
 window.__botOfficeCamera.walkMode = () => walkMode;
-window.__botOfficeCamera.austin = () => ({ x: walker.position.x, z: walker.position.z, inside: walker.insideOffice() });
+window.__botOfficeCamera.austin = () => ({ x: walker.position.x, y: walker.position.y, z: walker.position.z, inside: walker.insideOffice() });
+window.__botOfficeCamera.placeAustin = (x, z, yHint = 0) => {
+  if (!walkMode) setWalkMode(true);
+  walker.position.x = x;
+  walker.position.z = z;
+  walker.position.y = groundHeight(x, z, yHint);
+};
+window.__botOfficeCamera.floor = () => viewFloor;
+window.__botOfficeCamera.setFloor = (floor) => setFloor(floor);
 window.__botOfficeCamera.sky = () => {
   const sun = scene.getObjectByName("skySun");
   const moon = scene.getObjectByName("skyMoon");
@@ -488,6 +517,7 @@ window.__botOfficeCamera.pose = (px, py, pz, tx, ty, tz) => {
   camera.position.set(px, py, pz);
   controls.target.set(tx, ty, tz);
   controls.update();
+  if (!walkMode) viewFloor = ty > 3.2 || py > 9.2 ? 2 : 1;
   updateCutaway();
 };
 
