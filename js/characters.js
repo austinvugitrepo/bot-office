@@ -29,7 +29,12 @@ const GROK_MODEL_URL = "./assets/models/grok-chan.glb";
 const GROK_HEIGHT = 1.58;
 const GROK_NAME_Y = 1.98;
 const GROK_BUBBLE_Y = 3.15;
-const GROK_NODES = ["Head", "Twintail_L", "Twintail_R", "Arm_L", "Arm_R", "Leg_L", "Leg_R", "Skirt", "Axe"];
+const GROK_NODES = [
+  "Torso", "Head", "Twintail_L", "Twintail_R",
+  "Arm_L", "Arm_R", "Forearm_L", "Forearm_R",
+  "Leg_L", "Leg_R", "Shin_L", "Shin_R",
+  "Skirt", "Axe",
+];
 const AVATAR_RETRY_MS = 15000;
 
 // Upright pill eyes, mirrored across x = 0 on the front (+Z) face.
@@ -1071,9 +1076,40 @@ function prepareGrokModel(source) {
     if (!node) continue;
     nodes[name] = {
       node,
+      parent: node.parent,
       position: node.position.clone(),
       rotation: node.rotation.clone(),
+      scale: node.scale.clone(),
     };
+  }
+  let axePark = null;
+  if (nodes.Axe) {
+    // Measure the axe's local bounding box so we can stand it neatly on the
+    // floor beside Grok's desk while she types instead of clipping the monitor.
+    const axeObj = nodes.Axe.node;
+    const savedParent = axeObj.parent;
+    const savedPos = axeObj.position.clone();
+    const savedRot = axeObj.rotation.clone();
+    const savedScale = axeObj.scale.clone();
+    model.add(axeObj);
+    axeObj.position.set(0, 0, 0);
+    axeObj.rotation.set(0, 0, 0);
+    axeObj.scale.copy(savedScale);
+    model.updateMatrixWorld(true);
+    const axeBox = new THREE.Box3().setFromObject(axeObj);
+    const sy = Math.max(model.scale.y, 0.001);
+    const sx = Math.max(model.scale.x, 0.001);
+    const sz = Math.max(model.scale.z, 0.001);
+    const floorLift = Number.isFinite(axeBox.min.y) ? -axeBox.min.y / sy : 0;
+    axePark = {
+      position: new THREE.Vector3(0.54 / sx, floorLift, -0.06 / sz),
+      rotation: new THREE.Euler(0.06, 0.35, -0.1),
+    };
+    if (savedParent) savedParent.add(axeObj);
+    axeObj.position.copy(savedPos);
+    axeObj.rotation.copy(savedRot);
+    axeObj.scale.copy(savedScale);
+    model.updateMatrixWorld(true);
   }
   let hipY = GROK_HEIGHT * 0.52;
   const hip = nodes.Leg_L || nodes.Leg_R;
@@ -1082,13 +1118,17 @@ function prepareGrokModel(source) {
     hip.node.getWorldPosition(hipWorld);
     if (hipWorld.y > 0.2) hipY = hipWorld.y;
   }
-  return { model, materials, nodes, hipY };
+  return { model, materials, nodes, hipY, axePark };
 }
 
 function restoreGrokNodes(nodes) {
   for (const rest of Object.values(nodes)) {
+    if (rest.parent && rest.node.parent !== rest.parent) {
+      rest.parent.add(rest.node);
+    }
     rest.node.position.copy(rest.position);
     rest.node.rotation.copy(rest.rotation);
+    if (rest.scale) rest.node.scale.copy(rest.scale);
   }
 }
 
@@ -1465,8 +1505,12 @@ export function createCharacter(bot, slot, audience) {
         const swing = Math.sin(life.walkPhase + Math.PI);
         poseNode(nodes, "Leg_L", stride * 0.55, 0, 0);
         poseNode(nodes, "Leg_R", swing * 0.55, 0, 0);
+        poseNode(nodes, "Shin_L", Math.max(0, -stride) * 0.45, 0, 0);
+        poseNode(nodes, "Shin_R", Math.max(0, -swing) * 0.45, 0, 0);
         poseNode(nodes, "Arm_L", swing * 0.42, 0, 0.04);
         poseNode(nodes, "Arm_R", stride * 0.42, 0, -0.04);
+        poseNode(nodes, "Forearm_L", -0.22 - Math.max(0, -swing) * 0.22, 0, 0);
+        poseNode(nodes, "Forearm_R", -0.22 - Math.max(0, -stride) * 0.22, 0, 0);
         poseNode(nodes, "Twintail_L", 0.08 + Math.abs(stride) * 0.16, 0, 0.12 + stride * 0.1);
         poseNode(nodes, "Twintail_R", 0.08 + Math.abs(swing) * 0.16, 0, -0.12 + swing * 0.1);
         poseNode(nodes, "Skirt", stride * 0.06, 0, stride * 0.04);
@@ -1474,20 +1518,47 @@ export function createCharacter(bot, slot, audience) {
         bodyBob = Math.abs(stride) * 0.035;
         bodyPitch = 0.04;
       } else if (working) {
-        const glance = Math.sin(time * 0.7 + phase) * 0.18;
-        const tap = Math.sin(time * 9 + phase) * 0.08;
-        poseNode(nodes, "Head", -0.08 + Math.sin(time * 1.3 + phase) * 0.03, glance, 0);
-        poseNode(nodes, "Arm_L", -0.72 + tap, 0.08, 0.12);
-        poseNode(nodes, "Arm_R", -0.72 - tap, -0.08, -0.12);
-        poseNode(nodes, "Twintail_L", 0.04, 0, 0.06 + Math.sin(time * 1.5 + phase) * 0.05);
-        poseNode(nodes, "Twintail_R", 0.04, 0, -0.06 + Math.sin(time * 1.5 + phase + 0.6) * 0.05);
-        poseNode(nodes, "Skirt", 0.02, 0, Math.sin(time * 1.1 + phase) * 0.03);
-        bodyPitch = -0.04;
+        // Expressive typing bursts alternating with brief reading/thinking pauses.
+        const cycle = (time * 0.28 + phase / (Math.PI * 2)) % 1;
+        const burst = cycle < 0.72 ? 1 : 0.2;
+        const typeSpeed = 12.5;
+        const tapL = Math.sin(time * typeSpeed + phase) * 0.16 * burst;
+        const tapR = Math.sin(time * typeSpeed + phase + Math.PI * 0.85) * 0.16 * burst;
+        const lean = 0.09 + 0.05 * burst + Math.sin(time * 2.1 + phase) * 0.02;
+        const glance = Math.sin(time * 0.9 + phase) * 0.22 + Math.sin(time * 2.4 + phase) * 0.05 * burst;
+        const nod = Math.sin(time * 3.2 + phase) * 0.045 * burst;
+        if (nodes.Torso) {
+          poseNode(nodes, "Torso", lean, Math.sin(time * 0.7 + phase) * 0.05, Math.sin(time * 2.2 + phase) * 0.025 * burst);
+        } else {
+          bodyPitch = lean * 0.7;
+        }
+        poseNode(nodes, "Head", -0.06 + nod, glance, Math.sin(time * 1.1 + phase) * 0.04);
+        if (nodes.Forearm_L || nodes.Forearm_R) {
+          poseNode(nodes, "Arm_L", -0.52 + tapL * 0.35, 0.12, 0.08);
+          poseNode(nodes, "Arm_R", -0.52 + tapR * 0.35, -0.12, -0.08);
+          poseNode(nodes, "Forearm_L", -0.82 + tapL * 1.15, 0.1, 0);
+          poseNode(nodes, "Forearm_R", -0.82 + tapR * 1.15, -0.1, 0);
+        } else {
+          poseNode(nodes, "Arm_L", -0.82 + tapL, 0.14, 0.1);
+          poseNode(nodes, "Arm_R", -0.82 + tapR, -0.14, -0.1);
+        }
+        poseNode(nodes, "Twintail_L", 0.05 + Math.abs(tapL) * 0.25, 0, 0.08 + Math.sin(time * 2.2 + phase) * 0.07 * burst);
+        poseNode(nodes, "Twintail_R", 0.05 + Math.abs(tapR) * 0.25, 0, -0.08 + Math.sin(time * 2.2 + phase + 0.6) * 0.07 * burst);
+        poseNode(nodes, "Skirt", 0.02, 0, Math.sin(time * 1.4 + phase) * 0.03);
+        if (nodes.Axe && grokRig.axePark) {
+          // Rest the battle axe upright beside her chair while typing so both hands stay free.
+          const axeObj = nodes.Axe.node;
+          if (axeObj.parent !== grokRig.model) grokRig.model.add(axeObj);
+          axeObj.position.copy(grokRig.axePark.position);
+          axeObj.rotation.copy(grokRig.axePark.rotation);
+        }
       } else {
         const look = Math.sin(time * 0.45 + phase) * 0.28;
         poseNode(nodes, "Head", Math.sin(time * 0.8 + phase) * 0.04, look, 0);
         poseNode(nodes, "Arm_L", Math.sin(time * 1.1 + phase) * 0.05, 0, 0.06);
         poseNode(nodes, "Arm_R", Math.sin(time * 1.1 + phase + 0.4) * 0.05, 0, -0.06);
+        poseNode(nodes, "Forearm_L", -0.12, 0, 0);
+        poseNode(nodes, "Forearm_R", -0.12, 0, 0);
         poseNode(nodes, "Twintail_L", 0.03, 0, 0.08 + Math.sin(time * 1.3 + phase) * 0.07);
         poseNode(nodes, "Twintail_R", 0.03, 0, -0.08 + Math.sin(time * 1.3 + phase + 0.5) * 0.07);
         poseNode(nodes, "Skirt", Math.sin(time * 1.05 + phase) * 0.05, 0, Math.sin(time * 0.9 + phase) * 0.04);
@@ -1495,10 +1566,16 @@ export function createCharacter(bot, slot, audience) {
       }
 
       if (sitting) {
-        // Swing the legs forward and drop the hips toward the chair or
-        // couch, then lift just enough that the feet stay on the support.
-        poseNode(nodes, "Leg_L", -1.15, 0.04, 0.02);
-        poseNode(nodes, "Leg_R", -1.15, -0.04, -0.02);
+        // Swing the legs forward and bend knees if Shin sub-joints are present.
+        if (nodes.Shin_L || nodes.Shin_R) {
+          poseNode(nodes, "Leg_L", -1.32, 0.04, 0.02);
+          poseNode(nodes, "Leg_R", -1.32, -0.04, -0.02);
+          poseNode(nodes, "Shin_L", 1.32, 0, 0);
+          poseNode(nodes, "Shin_R", 1.32, 0, 0);
+        } else {
+          poseNode(nodes, "Leg_L", -1.15, 0.04, 0.02);
+          poseNode(nodes, "Leg_R", -1.15, -0.04, -0.02);
+        }
         const support = life.seated ? 0.3 : 0.5;
         hover.position.y = support - grokRig.hipY;
       } else {
