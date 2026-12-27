@@ -10,11 +10,18 @@ if [ ! -d node_modules/three ] || [ ! -d node_modules/esbuild ]; then
   npm install
 fi
 
-# Hosted output: the runnable v1.7 site, including vendored Three.js.
+# Hosted output: the runnable v1.9 site, including vendored Three.js.
 rm -rf public
-mkdir -p public
+mkdir -p public assets/models
+if [ -f assets/models/grok-chan.glb ]; then
+  printf '%s\n' '{"grok":true}' > assets/models/manifest.json
+else
+  printf '%s\n' '{"grok":false}' > assets/models/manifest.json
+fi
 cp index.html status.json public/
 cp -R css js assets vendor public/
+mkdir -p public/assets/models
+cp -R assets/models/. public/assets/models/
 
 # Local bundled preview.
 rm -rf app-web
@@ -42,4 +49,6 @@ awk '
 cp status.json app-web/
 cp css/style.css app-web/css/
 cp -R assets/. app-web/assets/
+mkdir -p app-web/assets/models
+cp -R assets/models/. app-web/assets/models/
 echo "Built public/ and app-web/"

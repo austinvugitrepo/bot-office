@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
 /**
  * Floating avatar bots. No bodies or limbs — each bot is a minimal 3D
@@ -24,6 +25,11 @@ const HOVER_Z = -0.04;
 const SHADOW_Y = 0.535;
 const NAME_Y = 1.72;
 const BUBBLE_Y = 2.92;
+const GROK_MODEL_URL = "./assets/models/grok-chan.glb";
+const GROK_HEIGHT = 1.58;
+const GROK_NAME_Y = 1.98;
+const GROK_BUBBLE_Y = 3.15;
+const GROK_NODES = ["Head", "Twintail_L", "Twintail_R", "Arm_L", "Arm_R", "Leg_L", "Leg_R", "Skirt", "Axe"];
 const AVATAR_RETRY_MS = 15000;
 
 // Upright pill eyes, mirrored across x = 0 on the front (+Z) face.
@@ -992,6 +998,120 @@ function disposeTree(root) {
   });
 }
 
+function findNamedNode(root, name) {
+  const want = name.toLowerCase();
+  let found = null;
+  root.traverse((obj) => {
+    if (!found && obj.name && obj.name.toLowerCase() === want) found = obj;
+  });
+  return found;
+}
+
+function prepareGrokModel(source) {
+  const model = source;
+  model.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(model);
+  const size = new THREE.Vector3();
+  box.getSize(size);
+  const height = Math.max(size.y, 0.001);
+  const scale = THREE.MathUtils.clamp(GROK_HEIGHT / height, 0.35, 3.2);
+  model.scale.multiplyScalar(scale);
+  model.updateMatrixWorld(true);
+  box.setFromObject(model);
+  const center = new THREE.Vector3();
+  box.getCenter(center);
+  model.position.x -= center.x;
+  model.position.z -= center.z;
+  model.position.y -= box.min.y;
+  model.updateMatrixWorld(true);
+
+  const materials = [];
+  model.traverse((obj) => {
+    if (!obj.isMesh) return;
+    obj.castShadow = true;
+    obj.receiveShadow = true;
+    if (obj.geometry && !obj.geometry.getAttribute("normal")) obj.geometry.computeVertexNormals();
+    const list = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (const mat of list) {
+      if (!mat) continue;
+      if (mat.map) {
+        mat.map.colorSpace = THREE.SRGBColorSpace;
+        mat.map.needsUpdate = true;
+      }
+      if ("envMapIntensity" in mat) mat.envMapIntensity = Math.max(mat.envMapIntensity || 1, 1.2);
+      // A little fill keeps the black dress, gold emblems, and blonde hair
+      // readable under the office night lights without washing them out.
+      if (mat.color && mat.emissive) {
+        const lum = mat.color.r * 0.3 + mat.color.g * 0.5 + mat.color.b * 0.2;
+        if (lum < 0.18) {
+          mat.emissive.copy(mat.color);
+          mat.emissiveIntensity = Math.max(mat.emissiveIntensity || 0, 0.16);
+        } else if (lum > 0.55) {
+          mat.emissive.copy(mat.color);
+          mat.emissiveIntensity = Math.max(mat.emissiveIntensity || 0, 0.05);
+        }
+      }
+      mat.needsUpdate = true;
+      materials.push(mat);
+    }
+  });
+
+  const nodes = {};
+  for (const name of GROK_NODES) {
+    const node = findNamedNode(model, name);
+    if (!node) continue;
+    nodes[name] = {
+      node,
+      position: node.position.clone(),
+      rotation: node.rotation.clone(),
+    };
+  }
+  let hipY = GROK_HEIGHT * 0.52;
+  const hip = nodes.Leg_L || nodes.Leg_R;
+  if (hip) {
+    const hipWorld = new THREE.Vector3();
+    hip.node.getWorldPosition(hipWorld);
+    if (hipWorld.y > 0.2) hipY = hipWorld.y;
+  }
+  return { model, materials, nodes, hipY };
+}
+
+function restoreGrokNodes(nodes) {
+  for (const rest of Object.values(nodes)) {
+    rest.node.position.copy(rest.position);
+    rest.node.rotation.copy(rest.rotation);
+  }
+}
+
+function poseNode(nodes, name, rx, ry, rz, py = 0) {
+  const rest = nodes[name];
+  if (!rest) return false;
+  rest.node.rotation.set(rest.rotation.x + rx, rest.rotation.y + ry, rest.rotation.z + rz);
+  rest.node.position.set(rest.position.x, rest.position.y + py, rest.position.z);
+  return true;
+}
+
+async function grokModelExists() {
+  // The manifest is always present, so a missing .glb never 404s in the console.
+  try {
+    const res = await fetch("./assets/models/manifest.json", { cache: "no-store" });
+    if (!res.ok) return false;
+    const data = await res.json();
+    return data.grok === true;
+  } catch {
+    return false;
+  }
+}
+
+function loadGrokModel() {
+  return fetch(GROK_MODEL_URL, { cache: "no-store" }).then((res) => {
+    if (!res.ok) throw new Error("grok model unavailable");
+    return res.arrayBuffer();
+  }).then((buffer) => new Promise((resolve, reject) => {
+    new GLTFLoader().parse(buffer, "", (gltf) => resolve(gltf.scene), reject);
+  }));
+}
+
 /**
  * @param {object} bot status.json entry
  * @param {{ position: THREE.Vector3, rotation: number, monitorScreenMesh: THREE.Mesh }} slot
@@ -1042,7 +1162,7 @@ export function createCharacter(bot, slot, audience) {
   labels.add(nameSprite);
 
   const bubbleStagger = (hueFromId(bot.id) % 3) * 0.14;
-  const bubbleBaseY = BUBBLE_Y + bubbleStagger - HOVER_Y;
+  let bubbleBaseY = BUBBLE_Y + bubbleStagger - HOVER_Y;
   const bubble = sprite(makeBubbleCanvas(bot.task), 2.05);
   bubble.position.set(0, bubbleBaseY, 0);
   bubble.visible = false;
@@ -1099,6 +1219,47 @@ export function createCharacter(bot, slot, audience) {
   let task = bot.task || "";
   let ghost = false;
   let disposed = false;
+  let grokRig = null;
+
+  function placeLabels(nameY, bubbleY) {
+    nameSprite.position.y = nameY - hover.position.y;
+    bubble.position.y = bubbleY + bubbleStagger - hover.position.y;
+    away.position.y = nameY - hover.position.y + 0.4;
+  }
+
+  function mountGrok(rig) {
+    if (disposed) return;
+    grokRig = rig;
+    while (model.group.children.length) model.group.remove(model.group.children[0]);
+    model.group.add(rig.model);
+    model.group.add(mug);
+    mug.position.set(0.28, 0.92, 0.16);
+    model.materials.length = 0;
+    model.materials.push(...rig.materials);
+    shadow.scale.setScalar(1.35);
+    hover.position.set(0, 0, 0);
+    bubbleBaseY = GROK_BUBBLE_Y + bubbleStagger;
+    placeLabels(GROK_NAME_Y, GROK_BUBBLE_Y);
+  }
+
+  function groundGrok(minLocalY) {
+    grokRig.model.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(grokRig.model);
+    const localMin = box.min.y - root.position.y;
+    hover.position.y += minLocalY - localMin;
+  }
+
+  if (bot.id === "grok") {
+    grokModelExists().then((exists) => {
+      if (!exists || disposed) return null;
+      return loadGrokModel();
+    }).then((scene) => {
+      if (!scene || disposed) return;
+      mountGrok(prepareGrokModel(scene));
+    }).catch(() => {
+      // Missing or unreadable model: keep the sphere placeholder and stay quiet.
+    });
+  }
   let retryTimer = 0;
   let avatarUrl = "";
 
@@ -1280,17 +1441,89 @@ export function createCharacter(bot, slot, audience) {
       bob = Math.sin(time * 1.6 + phase) * 0.03;
     }
 
+    if (grokRig) {
+      restoreGrokNodes(grokRig.nodes);
+      const sitting = life.mode === "desk" || life.seated;
+      const breathe = Math.sin(time * 1.7 + phase) * 0.012;
+      let bodyBob = breathe;
+      let bodyYaw = 0;
+      let bodyPitch = 0;
+      const nodes = grokRig.nodes;
+      const hasLimbs = !!(nodes.Leg_L || nodes.Leg_R || nodes.Arm_L || nodes.Arm_R);
+
+      if (life.mode === "walk") {
+        const stride = Math.sin(life.walkPhase);
+        const swing = Math.sin(life.walkPhase + Math.PI);
+        poseNode(nodes, "Leg_L", stride * 0.55, 0, 0);
+        poseNode(nodes, "Leg_R", swing * 0.55, 0, 0);
+        poseNode(nodes, "Arm_L", swing * 0.42, 0, 0.04);
+        poseNode(nodes, "Arm_R", stride * 0.42, 0, -0.04);
+        poseNode(nodes, "Twintail_L", 0.08 + Math.abs(stride) * 0.16, 0, 0.12 + stride * 0.1);
+        poseNode(nodes, "Twintail_R", 0.08 + Math.abs(swing) * 0.16, 0, -0.12 + swing * 0.1);
+        poseNode(nodes, "Skirt", stride * 0.06, 0, stride * 0.04);
+        poseNode(nodes, "Head", 0.04, stride * 0.05, 0);
+        bodyBob = Math.abs(stride) * 0.035;
+        bodyPitch = 0.04;
+      } else if (working) {
+        const glance = Math.sin(time * 0.7 + phase) * 0.18;
+        const tap = Math.sin(time * 9 + phase) * 0.08;
+        poseNode(nodes, "Head", -0.08 + Math.sin(time * 1.3 + phase) * 0.03, glance, 0);
+        poseNode(nodes, "Arm_L", -0.72 + tap, 0.08, 0.12);
+        poseNode(nodes, "Arm_R", -0.72 - tap, -0.08, -0.12);
+        poseNode(nodes, "Twintail_L", 0.04, 0, 0.06 + Math.sin(time * 1.5 + phase) * 0.05);
+        poseNode(nodes, "Twintail_R", 0.04, 0, -0.06 + Math.sin(time * 1.5 + phase + 0.6) * 0.05);
+        poseNode(nodes, "Skirt", 0.02, 0, Math.sin(time * 1.1 + phase) * 0.03);
+        bodyPitch = -0.04;
+      } else {
+        const look = Math.sin(time * 0.45 + phase) * 0.28;
+        poseNode(nodes, "Head", Math.sin(time * 0.8 + phase) * 0.04, look, 0);
+        poseNode(nodes, "Arm_L", Math.sin(time * 1.1 + phase) * 0.05, 0, 0.06);
+        poseNode(nodes, "Arm_R", Math.sin(time * 1.1 + phase + 0.4) * 0.05, 0, -0.06);
+        poseNode(nodes, "Twintail_L", 0.03, 0, 0.08 + Math.sin(time * 1.3 + phase) * 0.07);
+        poseNode(nodes, "Twintail_R", 0.03, 0, -0.08 + Math.sin(time * 1.3 + phase + 0.5) * 0.07);
+        poseNode(nodes, "Skirt", Math.sin(time * 1.05 + phase) * 0.05, 0, Math.sin(time * 0.9 + phase) * 0.04);
+        bodyYaw = look * 0.15;
+      }
+
+      if (sitting) {
+        // Swing the legs forward and drop the hips toward the chair or
+        // couch, then lift just enough that the feet stay on the support.
+        poseNode(nodes, "Leg_L", -1.15, 0.04, 0.02);
+        poseNode(nodes, "Leg_R", -1.15, -0.04, -0.02);
+        const support = life.seated ? 0.3 : 0.5;
+        hover.position.y = support - grokRig.hipY;
+      } else {
+        hover.position.y = bodyBob;
+      }
+      if (!hasLimbs) {
+        bodyBob += Math.sin(time * 2.1 + phase) * 0.01;
+        if (!sitting) hover.position.y = bodyBob;
+      }
+      model.group.scale.set(1, 1, 1);
+      model.group.rotation.set(bodyPitch, bodyYaw, 0);
+      groundGrok(life.seated ? 0.3 : 0);
+      if (!sitting) hover.position.y += Math.max(0, bodyBob);
+      placeLabels(GROK_NAME_Y, GROK_BUBBLE_Y);
+      bubbleBaseY = GROK_BUBBLE_Y + bubbleStagger - hover.position.y;
+      shadow.position.y = life.seated ? 0.32 : 0.03;
+      shadow.scale.setScalar(sitting ? 1.15 : 1.35);
+      shadowMat.opacity = 0.55;
+      mug.visible = life.mode === "dwell" && life.kind === "coffee";
+    } else {
     const baseY = life.seated ? HOVER_Y - 0.42 : HOVER_Y;
     hover.position.y = baseY + bob + lift;
     model.group.scale.set(sx, sy, sx);
     model.group.rotation.set(rx, ry, rz);
     mug.visible = life.mode === "dwell" && life.kind === "coffee";
+    }
 
-    // Shadow follows the floor / cushion under the bot.
-    shadow.position.y = life.seated ? 0.415 : life.mode === "desk" ? SHADOW_Y : 0.03;
-    const air = Math.min(1, lift / 0.3);
-    shadow.scale.setScalar((life.mode === "desk" ? 1.05 : 0.95) - air * 0.25);
-    shadowMat.opacity = 0.7 * (1 - air * 0.4);
+    if (!grokRig) {
+      // Shadow follows the floor / cushion under the bot.
+      shadow.position.y = life.seated ? 0.415 : life.mode === "desk" ? SHADOW_Y : 0.03;
+      const air = Math.min(1, lift / 0.3);
+      shadow.scale.setScalar((life.mode === "desk" ? 1.05 : 0.95) - air * 0.25);
+      shadowMat.opacity = 0.7 * (1 - air * 0.4);
+    }
 
     bubble.position.y = working ? bubbleBaseY + Math.sin(time * 2.2 + phase) * 0.03 : bubbleBaseY;
 
@@ -1347,6 +1580,7 @@ export function createCharacter(bot, slot, audience) {
     },
     focusPoint(out) {
       hover.getWorldPosition(out);
+      if (grokRig) out.y += life.mode === "desk" || life.seated ? 0.95 : 1.15;
       return out;
     },
     dispose() {
