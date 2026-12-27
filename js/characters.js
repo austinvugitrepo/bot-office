@@ -1042,13 +1042,22 @@ function prepareGrokModel(source) {
       // A little fill keeps the black dress, gold emblems, and blonde hair
       // readable under the office night lights without washing them out.
       if (mat.color && mat.emissive) {
-        const lum = mat.color.r * 0.3 + mat.color.g * 0.5 + mat.color.b * 0.2;
-        if (lum < 0.18) {
-          mat.emissive.copy(mat.color);
-          mat.emissiveIntensity = Math.max(mat.emissiveIntensity || 0, 0.16);
-        } else if (lum > 0.55) {
-          mat.emissive.copy(mat.color);
-          mat.emissiveIntensity = Math.max(mat.emissiveIntensity || 0, 0.05);
+        const hasEmissive = mat.emissive.r + mat.emissive.g + mat.emissive.b > 0.001;
+        if (!hasEmissive) {
+          if (mat.map) {
+            mat.emissive.setHex(0xffffff);
+            mat.emissiveMap = mat.map;
+            mat.emissiveIntensity = 0.08;
+          } else {
+            const lum = mat.color.r * 0.3 + mat.color.g * 0.5 + mat.color.b * 0.2;
+            if (lum < 0.18) {
+              mat.emissive.copy(mat.color);
+              mat.emissiveIntensity = 0.16;
+            } else if (lum > 0.55) {
+              mat.emissive.copy(mat.color);
+              mat.emissiveIntensity = 0.05;
+            }
+          }
         }
       }
       mat.needsUpdate = true;
