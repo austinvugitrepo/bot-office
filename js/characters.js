@@ -1243,7 +1243,7 @@ export function createCharacter(bot, slot, audience) {
   }
 
   function groundGrok(minLocalY) {
-    grokRig.model.updateMatrixWorld(true);
+    root.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(grokRig.model);
     const localMin = box.min.y - root.position.y;
     hover.position.y += minLocalY - localMin;
