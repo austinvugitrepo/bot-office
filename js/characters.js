@@ -1228,45 +1228,139 @@ function prepareGrokModel(source) {
   model.position.y -= box.min.y;
   model.updateMatrixWorld(true);
 
+  const makeToonRamp = (steps) => {
+    const data = new Uint8Array(steps.length * 4);
+    for (let i = 0; i < steps.length; i++) {
+      const v = steps[i];
+      data[i * 4] = v;
+      data[i * 4 + 1] = v;
+      data[i * 4 + 2] = v;
+      data[i * 4 + 3] = 255;
+    }
+    const tex = new THREE.DataTexture(data, steps.length, 1, THREE.RGBAFormat);
+    tex.minFilter = THREE.NearestFilter;
+    tex.magFilter = THREE.NearestFilter;
+    tex.generateMipmaps = false;
+    tex.needsUpdate = true;
+    return tex;
+  };
+  const hsrFaceRamp = makeToonRamp([212, 236, 255]);
+  const hsrBodyRamp = makeToonRamp([150, 208, 255]);
+  const hsrDarkRamp = makeToonRamp([135, 198, 255]);
+  const HSR_FACE_NAMES = new Set(["face_skin", "face_eyeiris", "face_eyewhite", "face_eyelash", "face_brow"]);
+  const HSR_BODY_NAMES = new Set(["body_skin", "hair_blonde", "cloth_crimson", "cloth_whitelace", "cloth_stocking"]);
+  const HSR_DARK_NAMES = new Set(["cloth_gothicblack"]);
+  const HSR_METAL_NAMES = new Set(["metal_gold", "metal_obsidianaxe"]);
+
+  const toHsrToon = (mat, gradientMap, emissiveIntensity) => {
+    const toon = new THREE.MeshToonMaterial({
+      name: mat.name || "",
+      color: mat.color ? mat.color.clone() : new THREE.Color(0xffffff),
+      map: mat.map || null,
+      alphaMap: mat.alphaMap || null,
+      normalMap: mat.normalMap || null,
+      normalScale: mat.normalScale ? mat.normalScale.clone() : new THREE.Vector2(1, 1),
+      gradientMap,
+      transparent: !!mat.transparent,
+      opacity: mat.opacity ?? 1,
+      alphaTest: mat.alphaTest || 0,
+      side: mat.side ?? THREE.FrontSide,
+      vertexColors: !!mat.vertexColors,
+      depthWrite: mat.depthWrite ?? true,
+      depthTest: mat.depthTest ?? true,
+    });
+    if (toon.map) {
+      toon.emissive.setHex(0xffffff);
+      toon.emissiveMap = toon.map;
+      toon.emissiveIntensity = emissiveIntensity;
+    } else if (toon.color) {
+      toon.emissive.copy(toon.color);
+      toon.emissiveIntensity = emissiveIntensity;
+    }
+    toon.needsUpdate = true;
+    mat.dispose();
+    return toon;
+  };
+
+  let hasHsrMaterials = false;
   const materials = [];
+  const upgraded = new Map();
   model.traverse((obj) => {
     if (!obj.isMesh) return;
     obj.castShadow = true;
     obj.receiveShadow = true;
     if (obj.geometry && !obj.geometry.getAttribute("normal")) obj.geometry.computeVertexNormals();
-    const list = Array.isArray(obj.material) ? obj.material : [obj.material];
-    for (const mat of list) {
-      if (!mat) continue;
+    const isArr = Array.isArray(obj.material);
+    const list = isArr ? obj.material : [obj.material];
+    const nextList = list.map((origMat) => {
+      if (!origMat) return origMat;
+      if (upgraded.has(origMat)) return upgraded.get(origMat);
+      let mat = origMat;
       if (mat.map) {
         mat.map.colorSpace = THREE.SRGBColorSpace;
         mat.map.needsUpdate = true;
       }
-      if ("envMapIntensity" in mat) mat.envMapIntensity = Math.max(mat.envMapIntensity || 1, 1.2);
-      // A little fill keeps the black dress, gold emblems, and blonde hair
-      // readable under the office night lights without washing them out.
-      if (mat.color && mat.emissive) {
-        const hasEmissive = mat.emissive.r + mat.emissive.g + mat.emissive.b > 0.001;
-        if (!hasEmissive) {
+      const key = (mat.name || "").toLowerCase();
+      if (HSR_FACE_NAMES.has(key)) {
+        hasHsrMaterials = true;
+        mat = toHsrToon(mat, hsrFaceRamp, 0.22);
+      } else if (HSR_BODY_NAMES.has(key)) {
+        hasHsrMaterials = true;
+        mat = toHsrToon(mat, hsrBodyRamp, 0.10);
+      } else if (HSR_DARK_NAMES.has(key)) {
+        hasHsrMaterials = true;
+        mat = toHsrToon(mat, hsrDarkRamp, 0.16);
+      } else if (HSR_METAL_NAMES.has(key)) {
+        hasHsrMaterials = true;
+        if ("envMapIntensity" in mat) mat.envMapIntensity = Math.max(mat.envMapIntensity || 1, 1.85);
+        if (mat.color && mat.emissive) {
+          const isObsidian = key.includes("obsidian");
           if (mat.map) {
             mat.emissive.setHex(0xffffff);
             mat.emissiveMap = mat.map;
-            mat.emissiveIntensity = 0.08;
           } else {
-            const lum = mat.color.r * 0.3 + mat.color.g * 0.5 + mat.color.b * 0.2;
-            if (lum < 0.18) {
-              mat.emissive.copy(mat.color);
-              mat.emissiveIntensity = 0.16;
-            } else if (lum > 0.55) {
-              mat.emissive.copy(mat.color);
-              mat.emissiveIntensity = 0.05;
+            mat.emissive.copy(mat.color);
+          }
+          mat.emissiveIntensity = isObsidian ? 0.14 : 0.08;
+        }
+        mat.needsUpdate = true;
+      } else {
+        if ("envMapIntensity" in mat) mat.envMapIntensity = Math.max(mat.envMapIntensity || 1, 1.2);
+        // A little fill keeps the black dress, gold emblems, and blonde hair
+        // readable under the office night lights without washing them out.
+        if (mat.color && mat.emissive) {
+          const hasEmissive = mat.emissive.r + mat.emissive.g + mat.emissive.b > 0.001;
+          if (!hasEmissive) {
+            if (mat.map) {
+              mat.emissive.setHex(0xffffff);
+              mat.emissiveMap = mat.map;
+              mat.emissiveIntensity = 0.08;
+            } else {
+              const lum = mat.color.r * 0.3 + mat.color.g * 0.5 + mat.color.b * 0.2;
+              if (lum < 0.18) {
+                mat.emissive.copy(mat.color);
+                mat.emissiveIntensity = 0.16;
+              } else if (lum > 0.55) {
+                mat.emissive.copy(mat.color);
+                mat.emissiveIntensity = 0.05;
+              }
             }
           }
         }
+        mat.needsUpdate = true;
       }
-      mat.needsUpdate = true;
+      upgraded.set(origMat, mat);
       materials.push(mat);
-    }
+      return mat;
+    });
+    obj.material = isArr ? nextList : nextList[0];
   });
+  if (hasHsrMaterials) {
+    // Subtle warm rim-light fill so hair, shoulders, and obsidian dress pop cleanly.
+    const rim = new THREE.PointLight(0xfff1dc, 0.42, 3.0, 2);
+    rim.position.set(0.35 / Math.max(model.scale.x, 0.001), 1.48 / Math.max(model.scale.y, 0.001), -0.65 / Math.max(model.scale.z, 0.001));
+    model.add(rim);
+  }
 
   const nodes = {};
   for (const name of GROK_NODES) {
