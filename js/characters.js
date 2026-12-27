@@ -31,7 +31,7 @@ const GROK_NAME_Y = 1.98;
 const GROK_BUBBLE_Y = 3.15;
 const GROK_NODES = [
   "Torso", "Head", "Twintail_L", "Twintail_R",
-  "Arm_L", "Arm_R", "Forearm_L", "Forearm_R",
+  "Arm_L", "Arm_R", "Forearm_L", "Forearm_R", "Hand_L", "Hand_R",
   "Leg_L", "Leg_R", "Shin_L", "Shin_R",
   "Skirt", "Axe",
 ];
@@ -1281,8 +1281,30 @@ export function createCharacter(bot, slot, audience) {
     grokRig = rig;
     while (model.group.children.length) model.group.remove(model.group.children[0]);
     model.group.add(rig.model);
-    model.group.add(mug);
-    mug.position.set(0.28, 0.92, 0.16);
+    // Attach a properly scaled coffee mug to Grok-chan's left hand/forearm
+    // socket so it tracks her holding/sipping motion without clipping.
+    const mugHost = rig.nodes.Hand_L?.node || rig.nodes.Forearm_L?.node || rig.nodes.Arm_L?.node || rig.model;
+    rig.model.updateMatrixWorld(true);
+    const hostWorldScale = new THREE.Vector3(1, 1, 1);
+    mugHost.getWorldScale(hostWorldScale);
+    const invScale = 0.56 / Math.max(hostWorldScale.y, 0.001);
+    mug.scale.setScalar(invScale);
+    mugHost.add(mug);
+    if (rig.nodes.Hand_L) {
+      mug.position.set(0, -0.02 / Math.max(hostWorldScale.y, 0.001), 0.05 / Math.max(hostWorldScale.z, 0.001));
+    } else if (mugHost !== rig.model) {
+      const hostBox = new THREE.Box3().setFromObject(mugHost);
+      const palmWorld = new THREE.Vector3(
+        (hostBox.min.x + hostBox.max.x) * 0.5,
+        hostBox.min.y + 0.03,
+        (hostBox.min.z + hostBox.max.z) * 0.5 + 0.04,
+      );
+      mugHost.worldToLocal(palmWorld);
+      mug.position.copy(palmWorld);
+    } else {
+      mug.position.set(0.24, 0.88, 0.18);
+    }
+    mug.rotation.set(0, 0, 0);
     model.materials.length = 0;
     model.materials.push(...rig.materials);
     shadow.scale.setScalar(1.35);
@@ -1493,30 +1515,44 @@ export function createCharacter(bot, slot, audience) {
     if (grokRig) {
       restoreGrokNodes(grokRig.nodes);
       const sitting = life.mode === "desk" || life.seated;
-      const breathe = Math.sin(time * 1.7 + phase) * 0.012;
+      const breathe = Math.sin(time * 1.65 + phase) * 0.01;
+      const sway = Math.sin(time * 0.85 + phase);
       let bodyBob = breathe;
       let bodyYaw = 0;
       let bodyPitch = 0;
+      let bodyRoll = 0;
       const nodes = grokRig.nodes;
       const hasLimbs = !!(nodes.Leg_L || nodes.Leg_R || nodes.Arm_L || nodes.Arm_R);
+      const parkAxe = () => {
+        if (!nodes.Axe || !grokRig.axePark) return;
+        const axeObj = nodes.Axe.node;
+        if (axeObj.parent !== grokRig.model) grokRig.model.add(axeObj);
+        axeObj.position.copy(grokRig.axePark.position);
+        axeObj.rotation.copy(grokRig.axePark.rotation);
+      };
+      mug.rotation.set(0, 0, 0);
 
       if (life.mode === "walk") {
+        // Fluid anime stride: opposite arm/leg swing, trailing knee bend,
+        // subtle torso counter-twist, and trailing twintail/skirt lag.
         const stride = Math.sin(life.walkPhase);
         const swing = Math.sin(life.walkPhase + Math.PI);
-        poseNode(nodes, "Leg_L", stride * 0.55, 0, 0);
-        poseNode(nodes, "Leg_R", swing * 0.55, 0, 0);
-        poseNode(nodes, "Shin_L", Math.max(0, -stride) * 0.45, 0, 0);
-        poseNode(nodes, "Shin_R", Math.max(0, -swing) * 0.45, 0, 0);
-        poseNode(nodes, "Arm_L", swing * 0.42, 0, 0.04);
-        poseNode(nodes, "Arm_R", stride * 0.42, 0, -0.04);
-        poseNode(nodes, "Forearm_L", -0.22 - Math.max(0, -swing) * 0.22, 0, 0);
-        poseNode(nodes, "Forearm_R", -0.22 - Math.max(0, -stride) * 0.22, 0, 0);
-        poseNode(nodes, "Twintail_L", 0.08 + Math.abs(stride) * 0.16, 0, 0.12 + stride * 0.1);
-        poseNode(nodes, "Twintail_R", 0.08 + Math.abs(swing) * 0.16, 0, -0.12 + swing * 0.1);
-        poseNode(nodes, "Skirt", stride * 0.06, 0, stride * 0.04);
-        poseNode(nodes, "Head", 0.04, stride * 0.05, 0);
-        bodyBob = Math.abs(stride) * 0.035;
-        bodyPitch = 0.04;
+        const lag = Math.sin(life.walkPhase - 0.55);
+        poseNode(nodes, "Leg_L", stride * 0.52, 0, 0);
+        poseNode(nodes, "Leg_R", swing * 0.52, 0, 0);
+        poseNode(nodes, "Shin_L", Math.max(0, -stride) * 0.48, 0, 0);
+        poseNode(nodes, "Shin_R", Math.max(0, -swing) * 0.48, 0, 0);
+        poseNode(nodes, "Torso", 0.05, -stride * 0.09, stride * 0.03);
+        poseNode(nodes, "Arm_L", swing * 0.44, 0, 0.03);
+        poseNode(nodes, "Arm_R", stride * 0.28, 0, -0.03);
+        poseNode(nodes, "Forearm_L", -0.24 - Math.max(0, -swing) * 0.26, 0, 0);
+        poseNode(nodes, "Forearm_R", -0.2 - Math.max(0, -stride) * 0.14, 0, 0);
+        poseNode(nodes, "Twintail_L", 0.1 + Math.abs(lag) * 0.18, 0, 0.1 + lag * 0.12);
+        poseNode(nodes, "Twintail_R", 0.1 + Math.abs(lag) * 0.18, 0, -0.1 + lag * 0.12);
+        poseNode(nodes, "Skirt", lag * 0.07, -stride * 0.04, lag * 0.045);
+        poseNode(nodes, "Head", 0.03, stride * 0.06, -stride * 0.02);
+        bodyBob = Math.abs(stride) * 0.034;
+        bodyPitch = nodes.Torso ? 0.02 : 0.045;
       } else if (working) {
         // Expressive typing bursts alternating with brief reading/thinking pauses.
         const cycle = (time * 0.28 + phase / (Math.PI * 2)) % 1;
@@ -1534,35 +1570,139 @@ export function createCharacter(bot, slot, audience) {
         }
         poseNode(nodes, "Head", -0.06 + nod, glance, Math.sin(time * 1.1 + phase) * 0.04);
         if (nodes.Forearm_L || nodes.Forearm_R) {
-          poseNode(nodes, "Arm_L", -0.52 + tapL * 0.35, 0.12, 0.08);
-          poseNode(nodes, "Arm_R", -0.52 + tapR * 0.35, -0.12, -0.08);
+          poseNode(nodes, "Arm_L", -0.52 + tapL * 0.35, 0.12, 0.06);
+          poseNode(nodes, "Arm_R", -0.52 + tapR * 0.35, -0.12, -0.06);
           poseNode(nodes, "Forearm_L", -0.82 + tapL * 1.15, 0.1, 0);
           poseNode(nodes, "Forearm_R", -0.82 + tapR * 1.15, -0.1, 0);
         } else {
-          poseNode(nodes, "Arm_L", -0.82 + tapL, 0.14, 0.1);
-          poseNode(nodes, "Arm_R", -0.82 + tapR, -0.14, -0.1);
+          poseNode(nodes, "Arm_L", -0.82 + tapL, 0.14, 0.08);
+          poseNode(nodes, "Arm_R", -0.82 + tapR, -0.14, -0.08);
         }
         poseNode(nodes, "Twintail_L", 0.05 + Math.abs(tapL) * 0.25, 0, 0.08 + Math.sin(time * 2.2 + phase) * 0.07 * burst);
         poseNode(nodes, "Twintail_R", 0.05 + Math.abs(tapR) * 0.25, 0, -0.08 + Math.sin(time * 2.2 + phase + 0.6) * 0.07 * burst);
         poseNode(nodes, "Skirt", 0.02, 0, Math.sin(time * 1.4 + phase) * 0.03);
-        if (nodes.Axe && grokRig.axePark) {
-          // Rest the battle axe upright beside her chair while typing so both hands stay free.
-          const axeObj = nodes.Axe.node;
-          if (axeObj.parent !== grokRig.model) grokRig.model.add(axeObj);
-          axeObj.position.copy(grokRig.axePark.position);
-          axeObj.rotation.copy(grokRig.axePark.rotation);
-        }
+        parkAxe();
+      } else if (life.mode === "dwell" && life.kind === "coffee") {
+        // Real coffee holding & sipping cycle with mug anchored to Hand_L/Forearm_L.
+        const sipPhase = (time * 0.19 + phase / (Math.PI * 2)) % 1;
+        const sipRaw = sipPhase < 0.34 ? Math.sin((sipPhase / 0.34) * Math.PI) : 0;
+        const sip = sipRaw * sipRaw * (3 - 2 * sipRaw);
+        const holdArmX = nodes.Forearm_L ? -0.45 - sip * 0.48 : -0.78 - sip * 0.52;
+        const holdForearmX = -0.88 - sip * 0.48;
+        poseNode(nodes, "Torso", 0.02 + breathe * 1.5 - sip * 0.03, sway * 0.05, sway * 0.025);
+        poseNode(nodes, "Head", 0.04 + sip * 0.12, Math.sin(time * 0.55 + phase) * 0.16 * (1 - sip * 0.7), sway * 0.03);
+        poseNode(nodes, "Arm_L", holdArmX, 0.22 + sip * 0.16, 0.04);
+        poseNode(nodes, "Forearm_L", holdForearmX, 0.18 + sip * 0.14, 0);
+        poseNode(nodes, "Arm_R", 0.04 + Math.sin(time * 1.1 + phase) * 0.04, 0, -0.04);
+        poseNode(nodes, "Forearm_R", -0.22, 0, 0);
+        poseNode(nodes, "Twintail_L", 0.03 + sip * 0.05, 0, 0.06 + Math.sin(time * 1.2 + phase) * 0.05);
+        poseNode(nodes, "Twintail_R", 0.03 + sip * 0.05, 0, -0.06 + Math.sin(time * 1.2 + phase + 0.5) * 0.05);
+        poseNode(nodes, "Skirt", Math.sin(time * 1.0 + phase) * 0.03, 0, sway * 0.03);
+        // Counter-pitch mug slightly so coffee stays level while holding and tilts naturally on sip.
+        mug.rotation.set(-(holdArmX + (nodes.Forearm_L ? holdForearmX : 0)) - sip * 0.28, 0, 0);
+        parkAxe();
+      } else if (life.mode === "dwell" && life.kind === "couch") {
+        // Cozy relaxed lean-back on the lounge couch.
+        const look = Math.sin(time * 0.35 + phase) * 0.26;
+        poseNode(nodes, "Torso", -0.14 + breathe * 1.4, look * 0.18, sway * 0.03);
+        poseNode(nodes, "Head", 0.06 + Math.sin(time * 0.7 + phase) * 0.03, look, sway * 0.04);
+        poseNode(nodes, "Arm_L", -0.32, 0.12, 0.14);
+        poseNode(nodes, "Arm_R", -0.32, -0.12, -0.14);
+        poseNode(nodes, "Forearm_L", -0.58, 0.14, 0);
+        poseNode(nodes, "Forearm_R", -0.58, -0.14, 0);
+        poseNode(nodes, "Twintail_L", 0.06, 0, 0.1 + Math.sin(time * 0.9 + phase) * 0.04);
+        poseNode(nodes, "Twintail_R", 0.06, 0, -0.1 + Math.sin(time * 0.9 + phase + 0.5) * 0.04);
+        poseNode(nodes, "Skirt", -0.04, 0, sway * 0.02);
+        parkAxe();
+      } else if (life.mode === "dwell" && (life.kind === "chat" || life.kind === "cooler")) {
+        // Animated conversational gestures, nodding, and shifting weight.
+        const gL = Math.max(0, Math.sin(time * 2.1 + phase));
+        const gR = Math.max(0, Math.sin(time * 2.1 + phase + Math.PI));
+        poseNode(nodes, "Torso", 0.03 + breathe, Math.sin(time * 1.1 + phase) * 0.1, sway * 0.035);
+        poseNode(nodes, "Head", Math.sin(time * 2.6 + phase) * 0.08, Math.sin(time * 1.3 + phase) * 0.28, sway * 0.05);
+        poseNode(nodes, "Arm_L", -0.38 - gL * 0.34, 0.16, 0.06);
+        poseNode(nodes, "Forearm_L", -0.65 - gL * 0.42, 0.14, 0);
+        poseNode(nodes, "Arm_R", -0.12 - gR * 0.24, -0.08, -0.05);
+        poseNode(nodes, "Forearm_R", -0.35 - gR * 0.3, -0.08, 0);
+        poseNode(nodes, "Twintail_L", 0.04 + gL * 0.08, 0, 0.08 + Math.sin(time * 1.8 + phase) * 0.07);
+        poseNode(nodes, "Twintail_R", 0.04 + gR * 0.08, 0, -0.08 + Math.sin(time * 1.8 + phase + 0.5) * 0.07);
+        poseNode(nodes, "Skirt", Math.sin(time * 1.5 + phase) * 0.04, 0, sway * 0.035);
+      } else if (life.mode === "dwell" && (life.kind === "whiteboard" || life.kind === "bookcase")) {
+        // Thoughtful pondering pose: hand near chin, head tilted up scanning.
+        poseNode(nodes, "Torso", -0.03 + breathe, Math.sin(time * 0.45 + phase) * 0.08, 0.03);
+        poseNode(nodes, "Head", -0.14 + Math.sin(time * 1.1 + phase) * 0.05, Math.sin(time * 0.55 + phase) * 0.22, 0.08);
+        poseNode(nodes, "Arm_L", -0.68, 0.24, 0.06);
+        poseNode(nodes, "Forearm_L", -1.18 + Math.sin(time * 1.4 + phase) * 0.06, 0.22, 0);
+        poseNode(nodes, "Arm_R", 0.02, 0, -0.04);
+        poseNode(nodes, "Forearm_R", -0.22, 0, 0);
+        poseNode(nodes, "Twintail_L", 0.03, 0, 0.07 + Math.sin(time * 1.1 + phase) * 0.04);
+        poseNode(nodes, "Twintail_R", 0.03, 0, -0.07 + Math.sin(time * 1.1 + phase + 0.5) * 0.04);
+        poseNode(nodes, "Skirt", 0.02, 0, sway * 0.025);
+      } else if (life.mode === "dwell" && life.kind === "stretch") {
+        // Full-body overhead stretch cycle.
+        const reach = 0.5 + 0.5 * Math.sin(time * 1.35 + phase);
+        poseNode(nodes, "Torso", -0.12 * reach, 0, sway * 0.04);
+        poseNode(nodes, "Head", -0.16 * reach, sway * 0.1, 0);
+        poseNode(nodes, "Arm_L", -0.2 - reach * 2.15, 0.08, 0.18 * reach);
+        poseNode(nodes, "Arm_R", -0.2 - reach * 2.15, -0.08, -0.18 * reach);
+        poseNode(nodes, "Forearm_L", -0.25 - reach * 0.25, 0, 0);
+        poseNode(nodes, "Forearm_R", -0.25 - reach * 0.25, 0, 0);
+        poseNode(nodes, "Twintail_L", 0.12 * reach, 0, 0.12 + 0.12 * reach);
+        poseNode(nodes, "Twintail_R", 0.12 * reach, 0, -0.12 - 0.12 * reach);
+        poseNode(nodes, "Skirt", -0.04 * reach, 0, 0);
+        bodyBob = reach * 0.045;
+        parkAxe();
+      } else if (life.mode === "dwell" && life.kind === "arcade") {
+        // Energetic arcade cabinet button-mashing.
+        const mashL = Math.sin(time * 14 + phase) * 0.16;
+        const mashR = Math.sin(time * 14 + phase + Math.PI) * 0.16;
+        poseNode(nodes, "Torso", 0.12, Math.sin(time * 3.8 + phase) * 0.08, Math.sin(time * 4.5 + phase) * 0.04);
+        poseNode(nodes, "Head", -0.05 + Math.sin(time * 5.2 + phase) * 0.05, Math.sin(time * 3.2 + phase) * 0.12, 0);
+        poseNode(nodes, "Arm_L", -0.62 + mashL * 0.4, 0.1, 0.05);
+        poseNode(nodes, "Arm_R", -0.62 + mashR * 0.4, -0.1, -0.05);
+        poseNode(nodes, "Forearm_L", -0.88 + mashL, 0.08, 0);
+        poseNode(nodes, "Forearm_R", -0.88 + mashR, -0.08, 0);
+        poseNode(nodes, "Twintail_L", 0.08 + Math.abs(mashL) * 0.3, 0, 0.1 + mashL * 0.2);
+        poseNode(nodes, "Twintail_R", 0.08 + Math.abs(mashR) * 0.3, 0, -0.1 + mashR * 0.2);
+        bodyBob = Math.abs(Math.sin(time * 3.4 + phase)) * 0.03;
+        parkAxe();
+      } else if (life.mode === "dwell" && life.kind === "snack") {
+        // Cheerful snacking motion.
+        const bite = Math.max(0, Math.sin(time * 2.2 + phase));
+        poseNode(nodes, "Torso", 0.03 + breathe, sway * 0.06, sway * 0.03);
+        poseNode(nodes, "Head", 0.06 + bite * 0.08, Math.sin(time * 0.9 + phase) * 0.16, 0);
+        poseNode(nodes, "Arm_L", -0.5 - bite * 0.48, 0.22, 0.05);
+        poseNode(nodes, "Forearm_L", -0.85 - bite * 0.45, 0.2, 0);
+        poseNode(nodes, "Arm_R", 0.03, 0, -0.04);
+        poseNode(nodes, "Forearm_R", -0.2, 0, 0);
+        poseNode(nodes, "Twintail_L", 0.04, 0, 0.08 + bite * 0.06);
+        poseNode(nodes, "Twintail_R", 0.04, 0, -0.08 - bite * 0.06);
+        parkAxe();
+      } else if (life.mode === "dwell" && life.kind === "rail") {
+        // Peering out over the mezzanine railing.
+        const scan = Math.sin(time * 0.45 + phase) * 0.32;
+        poseNode(nodes, "Torso", 0.14 + breathe, scan * 0.2, 0);
+        poseNode(nodes, "Head", 0.08, scan, 0);
+        poseNode(nodes, "Arm_L", -0.45, 0.06, 0.08);
+        poseNode(nodes, "Arm_R", -0.35, -0.06, -0.08);
+        poseNode(nodes, "Forearm_L", -0.65, 0.08, 0);
+        poseNode(nodes, "Forearm_R", -0.5, -0.08, 0);
+        poseNode(nodes, "Twintail_L", 0.06, 0, 0.08 + Math.sin(time * 1.1 + phase) * 0.05);
+        poseNode(nodes, "Twintail_R", 0.06, 0, -0.08 + Math.sin(time * 1.1 + phase + 0.5) * 0.05);
       } else {
-        const look = Math.sin(time * 0.45 + phase) * 0.28;
-        poseNode(nodes, "Head", Math.sin(time * 0.8 + phase) * 0.04, look, 0);
-        poseNode(nodes, "Arm_L", Math.sin(time * 1.1 + phase) * 0.05, 0, 0.06);
-        poseNode(nodes, "Arm_R", Math.sin(time * 1.1 + phase + 0.4) * 0.05, 0, -0.06);
-        poseNode(nodes, "Forearm_L", -0.12, 0, 0);
-        poseNode(nodes, "Forearm_R", -0.12, 0, 0);
-        poseNode(nodes, "Twintail_L", 0.03, 0, 0.08 + Math.sin(time * 1.3 + phase) * 0.07);
-        poseNode(nodes, "Twintail_R", 0.03, 0, -0.08 + Math.sin(time * 1.3 + phase + 0.5) * 0.07);
-        poseNode(nodes, "Skirt", Math.sin(time * 1.05 + phase) * 0.05, 0, Math.sin(time * 0.9 + phase) * 0.04);
-        bodyYaw = look * 0.15;
+        // Natural relaxed idle: breathing, subtle weight shift, soft arms, organic head turns.
+        const look = Math.sin(time * 0.42 + phase) * 0.26 + Math.sin(time * 1.15 + phase) * 0.04;
+        poseNode(nodes, "Torso", breathe * 1.8, sway * 0.06, sway * 0.03);
+        poseNode(nodes, "Head", Math.sin(time * 0.85 + phase) * 0.045, look, sway * 0.035);
+        poseNode(nodes, "Arm_L", 0.03 + Math.sin(time * 1.05 + phase) * 0.045, 0.04, 0.02);
+        poseNode(nodes, "Arm_R", 0.03 + Math.sin(time * 1.05 + phase + 0.45) * 0.04, -0.04, -0.02);
+        poseNode(nodes, "Forearm_L", -0.18 - Math.sin(time * 1.05 + phase) * 0.04, 0.05, 0);
+        poseNode(nodes, "Forearm_R", -0.18 - Math.sin(time * 1.05 + phase + 0.45) * 0.04, -0.05, 0);
+        poseNode(nodes, "Twintail_L", 0.03, 0, 0.07 + Math.sin(time * 1.25 + phase) * 0.065);
+        poseNode(nodes, "Twintail_R", 0.03, 0, -0.07 + Math.sin(time * 1.25 + phase + 0.55) * 0.065);
+        poseNode(nodes, "Skirt", Math.sin(time * 1.0 + phase) * 0.035, 0, sway * 0.035);
+        bodyYaw = look * 0.14;
+        bodyRoll = nodes.Torso ? 0 : sway * 0.02;
       }
 
       if (sitting) {
@@ -1586,7 +1726,7 @@ export function createCharacter(bot, slot, audience) {
         if (!sitting) hover.position.y = bodyBob;
       }
       model.group.scale.set(1, 1, 1);
-      model.group.rotation.set(bodyPitch, bodyYaw, 0);
+      model.group.rotation.set(bodyPitch, bodyYaw, bodyRoll);
       groundGrok(life.seated ? 0.3 : 0);
       if (!sitting) hover.position.y += Math.max(0, bodyBob);
       placeLabels(GROK_NAME_Y, GROK_BUBBLE_Y);
