@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { readSceneHour } from "./office.js";
 
 /**
  * Floating avatar bots. No bodies or limbs — each bot is a minimal 3D
@@ -1199,6 +1200,335 @@ function prepareGrokSeatedSkirt(model, nodes) {
   return morphs;
 }
 
+// Keep the painted anime palette readable under the bright desk monitor and
+// the dim night office. Three.js samples only the red channel of toon ramps,
+// so colored shadow bands are applied here.
+function styleGrokHsrMaterial(mat, key, nightUniform) {
+  const metal = key === "metal_gold" || key === "metal_obsidianaxe";
+  let shadow = "vec3(0.48, 0.46, 0.62)";
+  let middle = "vec3(0.76, 0.73, 0.82)";
+  let mode = 0;
+  if (key === "face_skin" || key === "body_skin") {
+    shadow = "vec3(0.86, 0.64, 0.60)";
+    middle = "vec3(0.95, 0.84, 0.80)";
+    mode = 1;
+  } else if (key.startsWith("face_")) {
+    mode = 2;
+  } else if (key === "hair_blonde") {
+    shadow = "vec3(0.66, 0.49, 0.40)";
+    middle = "vec3(0.85, 0.72, 0.59)";
+  } else if (key === "cloth_gothicblack") {
+    shadow = "vec3(0.65, 0.62, 0.78)";
+    middle = "vec3(1.0, 0.96, 1.10)";
+    mode = 3;
+  } else if (key === "cloth_crimson") {
+    shadow = "vec3(0.62, 0.48, 0.60)";
+    middle = "vec3(0.88, 0.76, 0.82)";
+    mode = 4;
+  } else if (key === "cloth_stocking") {
+    mode = 3;
+  }
+
+  let body;
+  if (metal) {
+    const gold = key === "metal_gold";
+    body = [
+      "vec3 reflected = reflect(-hsrView, hsrNormal);",
+      "float band = reflected.y * 0.65 + reflected.x * 0.45 - reflected.z * 0.25;",
+      "float broad = smoothstep(-0.15, 0.05, band) * (1.0 - smoothstep(0.32, 0.52, band));",
+      "float strip = smoothstep(0.62, 0.70, band) * (1.0 - smoothstep(0.82, 0.94, band));",
+      "float spec = pow(max(dot(hsrNormal, hsrHalf), 0.0), 48.0);",
+      gold
+        ? "vec3 styled = hsrBase * (0.48 + 0.65 * broad + 0.30 * hsrMid) + vec3(1.0, 0.79, 0.38) * (0.65 * strip + 0.65 * spec) + vec3(0.65, 0.40, 0.12) * hsrRim * 0.45;"
+        : "vec3 styled = hsrBase * 1.2 + vec3(0.006, 0.007, 0.014) + vec3(0.018, 0.020, 0.040) * broad + vec3(0.16, 0.15, 0.23) * strip + vec3(0.30, 0.27, 0.25) * spec + vec3(0.30, 0.23, 0.20) * hsrRim * 0.30;",
+      "styled = mix(styled, min(outgoingLight, styled * 1.25 + 0.03), 0.12);"
+    ].join("\n");
+  } else {
+    const lit = mode === 3 ? "1.35, 1.30, 1.45" : mode === 4 ? "1.25, 1.15, 1.15" : "1.0, 1.0, 1.0";
+    body = [
+      "vec3 shade = mix(" + shadow + ", " + middle + ", hsrMid);",
+      "shade = mix(shade, vec3(" + lit + "), hsrLight);",
+      "vec3 styled = hsrBase * shade;",
+      mode === 2 ? "styled = hsrBase;" : "",
+      mode === 3 ? "styled += vec3(0.006, 0.005, 0.010) * (0.45 + 0.55 * hsrLight);" : "",
+      mode === 0 || mode === 3 || mode === 4 ? "styled += vec3(1.0, 0.76, 0.55) * hsrRim * 0.075;" : ""
+    ].join("\n");
+  }
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.hsrNight = nightUniform;
+    shader.fragmentShader = "uniform float hsrNight;\n" + shader.fragmentShader;
+    const code = [
+      "vec3 hsrNormal = normalize(normal);",
+      "vec3 hsrView = normalize(vViewPosition);",
+      "vec3 hsrKey = normalize(vec3(-0.38, 0.65, 0.78));",
+      "vec3 hsrHalf = normalize(hsrKey + hsrView);",
+      "float hsrDot = dot(hsrNormal, hsrKey);",
+      "float hsrMid = smoothstep(" + (mode === 1 ? "-0.65, -0.59" : "-0.40, -0.34") + ", hsrDot);",
+      "float hsrLight = smoothstep(" + (mode === 1 ? "-0.20, -0.14" : "0.30, 0.36") + ", hsrDot);",
+      "float hsrRim = smoothstep(0.68, 0.90, 1.0 - abs(dot(hsrNormal, hsrView)));",
+      "vec3 hsrBase = diffuseColor.rgb;",
+      body,
+      "vec3 hsrTint = mix(vec3(1.0), " + (mode === 2 ? "vec3(0.98, 0.97, 1.0)" : "vec3(0.91, 0.90, 1.0)") + ", hsrNight);",
+      "outgoingLight = styled * hsrTint * mix(1.0, " + (mode === 2 ? "0.96" : "0.86") + ", hsrNight);",
+      "#include <opaque_fragment>"
+    ].join("\n");
+    shader.fragmentShader = shader.fragmentShader.replace("#include <opaque_fragment>", code);
+  };
+  mat.customProgramCacheKey = () => "grok-hsr-" + key;
+  // Preserve the painted colors instead of letting ACES desaturate them.
+  mat.toneMapped = false;
+  mat.needsUpdate = true;
+}
+
+// Fit the seated lower body to the desk chair. Corrections are measured in
+// the posed character space and converted back through the skinning matrices.
+function fitGrokToDesk(rig, root) {
+  root.updateMatrixWorld(true);
+  const model = rig.model;
+  const seen = new Set();
+  const corrections = [];
+  const v = new THREE.Vector3();
+  const rootInverse = root.matrixWorld.clone().invert();
+
+  model.traverse((obj) => {
+    if (!obj.isSkinnedMesh || seen.has(obj.geometry)) return;
+    const geo = obj.geometry;
+    const pos = geo.attributes.position;
+    const si = geo.attributes.skinIndex;
+    const sw = geo.attributes.skinWeight;
+    if (!pos || !si || !sw) return;
+    seen.add(geo);
+
+    const bones = obj.skeleton.bones.map((bone, i) =>
+      new THREE.Matrix4().multiplyMatrices(obj.matrixWorld, obj.bindMatrixInverse)
+        .multiply(bone.matrixWorld).multiply(obj.skeleton.boneInverses[i]).multiply(obj.bindMatrix));
+    const delta = new Float32Array(pos.count * 3);
+    let changed = false;
+
+    for (let i = 0; i < pos.count; i++) {
+      let best = 0;
+      for (let k = 1; k < 4; k++) if (sw.getComponent(i, k) > sw.getComponent(i, best)) best = k;
+      const bone = obj.skeleton.bones[si.getComponent(i, best)].name;
+      const skirt = bone === "Skirt";
+      const lower = skirt || bone === "Body" || bone.startsWith("Leg_") || bone.startsWith("Shin_");
+      if (!lower) continue;
+
+      obj.getVertexPosition(i, v).applyMatrix4(obj.matrixWorld).applyMatrix4(rootInverse);
+      const x = -v.x, y = v.y, z = -v.z;
+      let nx = x, ny = y, nz = z;
+
+      if (skirt) {
+        // Drape the lower skirt around the front and sides of the cushion.
+        // Use the rest-pose angle so both fabric layers follow the same shape.
+        const ox = pos.getX(i), oy = pos.getY(i), oz = pos.getZ(i);
+        const down = Math.max(0, 0.956 - oy);
+        const angle = Math.atan2(ox, oz);
+        const wrapped = angle * (2.05 / Math.PI);
+        const cs = Math.cos(wrapped), sn = Math.sin(wrapped);
+        const materialName = obj.material && obj.material.name;
+        const layer = materialName === "Cloth_Crimson" ? -0.014 : materialName === "Metal_Gold" ? 0.005 : 0;
+        const spread = grokSmooth(0.30, 0.80, down);
+        const rx = 0.285 + 0.055 * spread + layer;
+        const front = 0.455 + 0.055 * spread + layer;
+        const outerX = rx * sn;
+        const outerZ = 0.035 + (cs >= 0 ? front - 0.035 : 0.16) * cs;
+
+        // Start spreading below the hips, reaching the chair edges before
+        // the fabric drops to the height of the cushion.
+        const drape = grokSmooth(0.10, 0.34, down);
+        nx = THREE.MathUtils.lerp(x, outerX, drape);
+        nz = THREE.MathUtils.lerp(z, outerZ, drape);
+
+        // Keep the upper lap above the cushion and below the desk.
+        const upper = 1 - grokSmooth(0.30, 0.40, down);
+        if (ny < 0.535 && upper > 0) {
+          ny = THREE.MathUtils.lerp(ny, 0.535, upper);
+        }
+        // Let the lower fabric fall smoothly from the lap and seat edges.
+        if (down > 0.30) {
+          const fallY = 0.555 - (down - 0.30) * 0.78;
+          ny = THREE.MathUtils.lerp(ny, fallY, grokSmooth(0.30, 0.43, down));
+        }
+        // Separate the lining from the outer fabric across the lap as well.
+        if (layer !== 0) {
+          const lap = grokSmooth(0.04, 0.16, down) * (1 - drape);
+          nx += Math.sin(angle) * layer * lap;
+          nz += Math.cos(angle) * layer * lap;
+          ny += layer * lap;
+        }
+      } else {
+        // The cushion occupies |x| <= .23, y = .445..515, z = -.23..23.
+        // Rest the underside of the hips and the back bow on its surface.
+        const sideWeight = 1 - grokSmooth(0.232, 0.29, Math.abs(x));
+        const frontWeight = 1 - grokSmooth(0.232, 0.285, z);
+        const backWeight = grokSmooth(-0.29, -0.23, z);
+        const seatWeight = sideWeight * frontWeight * backWeight;
+        if (seatWeight > 0) {
+          const floor = 0.522;
+          const start = 0.565;
+          if (ny < start) {
+            const depth = start - ny;
+            const range = start - floor;
+            const lifted = floor + range * Math.exp(-depth / range);
+            ny = THREE.MathUtils.lerp(ny, lifted, seatWeight);
+          }
+        }
+      }
+
+      // Keep the rear of the dress in front of the chair back.
+      if (nz < -0.165 && ny > 0.51) {
+        const w = 1 - grokSmooth(0.23, 0.29, Math.abs(nx));
+        const target = -0.165 + (nz + 0.165) * 0.15;
+        nz = THREE.MathUtils.lerp(nz, Math.max(nz, target), w);
+      }
+
+      // The lap passes underneath the desk top rather than through it.
+      if (skirt && nz > 0.25 && ny > 0.685 && Math.abs(nx) < 0.68) {
+        ny = 0.685 + (ny - 0.685) * 0.15;
+      }
+
+      if (Math.abs(nx - x) + Math.abs(ny - y) + Math.abs(nz - z) < 1e-6) continue;
+      const blended = new THREE.Matrix4();
+      blended.elements.fill(0);
+      for (let k = 0; k < 4; k++) {
+        const w = sw.getComponent(i, k);
+        if (!w) continue;
+        const e = bones[si.getComponent(i, k)].elements;
+        for (let j = 0; j < 16; j++) blended.elements[j] += e[j] * w;
+      }
+      const linear = new THREE.Matrix3().setFromMatrix4(blended);
+      if (Math.abs(linear.determinant()) < 1e-10) continue;
+      const worldDelta = new THREE.Vector3(-(nx - x), ny - y, -(nz - z))
+        .applyMatrix3(new THREE.Matrix3().setFromMatrix4(root.matrixWorld));
+      worldDelta.applyMatrix3(linear.invert());
+      delta[i * 3] = worldDelta.x;
+      delta[i * 3 + 1] = worldDelta.y;
+      delta[i * 3 + 2] = worldDelta.z;
+      changed = true;
+    }
+
+    if (!changed) return;
+    if (!geo.morphAttributes.position) {
+      const zero = new THREE.Float32BufferAttribute(new Float32Array(pos.count * 3), 3);
+      zero.name = "GrokSeatedSkirt";
+      geo.morphAttributes.position = [zero];
+      geo.morphTargetsRelative = true;
+    }
+    // All morph targets must have matching attributes for Three.js.
+    if (geo.morphAttributes.normal) {
+      geo.morphAttributes.normal.push(new THREE.Float32BufferAttribute(new Float32Array(pos.count * 3), 3));
+    }
+    const attr = new THREE.Float32BufferAttribute(delta, 3);
+    attr.name = "GrokDeskClearance";
+    geo.morphAttributes.position.push(attr);
+    obj.updateMorphTargets();
+  });
+
+  model.traverse((obj) => {
+    if (obj.isSkinnedMesh && obj.geometry.morphAttributes.position?.[1]?.name === "GrokDeskClearance") {
+      obj.updateMorphTargets();
+      obj.morphTargetInfluences[0] = 1;
+      obj.morphTargetInfluences[1] = 1;
+      corrections.push(obj);
+    }
+  });
+  rig.deskCorrections = corrections;
+}
+
+// Bell sleeves hang below the forearms. Lift their lower fabric above the
+// desk and keyboard while preserving the hands' typing motion.
+function clearGrokSleeves(rig, root, active) {
+  if (!rig.sleeveCorrections) {
+    if (!active) return;
+    rig.sleeveCorrections = [];
+    const seen = new Set();
+    rig.model.traverse((obj) => {
+      if (!obj.isSkinnedMesh || seen.has(obj.geometry)) return;
+      const geo = obj.geometry;
+      const mat = obj.material;
+      if (!mat || Array.isArray(mat) || !(mat.name.startsWith("Cloth_") || mat.name === "Metal_Gold")) return;
+      const si = geo.attributes.skinIndex, sw = geo.attributes.skinWeight;
+      if (!si || !sw) return;
+      const list = [];
+      for (let i = 0; i < si.count; i++) {
+        let w = 0;
+        for (let k = 0; k < 4; k++) {
+          const name = obj.skeleton.bones[si.getComponent(i, k)].name;
+          if (name.startsWith("Arm_") || name.startsWith("Forearm_")) w += sw.getComponent(i, k);
+        }
+        if (w > 0.5) list.push(i);
+      }
+      if (!list.length) return;
+      seen.add(geo);
+      const count = geo.attributes.position.count;
+      if (!geo.morphAttributes.position) {
+        const zero = new THREE.Float32BufferAttribute(new Float32Array(count * 3), 3);
+        zero.name = "GrokSeatedSkirt";
+        geo.morphAttributes.position = [zero];
+        geo.morphTargetsRelative = true;
+      }
+      if (geo.morphAttributes.position.length === 1) {
+        const attr = new THREE.Float32BufferAttribute(new Float32Array(count * 3), 3);
+        attr.name = "GrokSleeveClearance";
+        attr.setUsage(THREE.DynamicDrawUsage);
+        geo.morphAttributes.position.push(attr);
+        if (geo.morphAttributes.normal) {
+          geo.morphAttributes.normal.push(new THREE.Float32BufferAttribute(new Float32Array(count * 3), 3));
+        }
+      }
+      obj.updateMorphTargets();
+      rig.sleeveCorrections.push({ obj, list });
+    });
+  }
+
+  root.updateMatrixWorld(true);
+  const rootInverse = root.matrixWorld.clone().invert();
+  const v = new THREE.Vector3();
+  for (const { obj, list } of rig.sleeveCorrections) {
+    const attr = obj.geometry.morphAttributes.position[1];
+    obj.morphTargetInfluences[1] = 0;
+    if (!active) continue;
+    const si = obj.geometry.attributes.skinIndex;
+    const sw = obj.geometry.attributes.skinWeight;
+    const bones = obj.skeleton.bones.map((bone, i) =>
+      new THREE.Matrix4().multiplyMatrices(obj.matrixWorld, obj.bindMatrixInverse)
+        .multiply(bone.matrixWorld).multiply(obj.skeleton.boneInverses[i]).multiply(obj.bindMatrix));
+    const blended = new THREE.Matrix4();
+    const linear = new THREE.Matrix3();
+
+    for (const i of list) {
+      attr.setXYZ(i, 0, 0, 0);
+      obj.getVertexPosition(i, v).applyMatrix4(obj.matrixWorld).applyMatrix4(rootInverse);
+      const x = -v.x, y = v.y, z = -v.z;
+      if (Math.abs(x) > 0.70 || z < 0.20 || y < 0.64) continue;
+
+      // Desk top: .77; desk mat: .778; keyboard and keys: up to .801.
+      const keyboard = grokSmooth(-0.15, -0.12, x) * (1 - grokSmooth(0.22, 0.25, x)) *
+        grokSmooth(0.42, 0.448, z) * (1 - grokSmooth(0.573, 0.60, z));
+      const floor = THREE.MathUtils.lerp(0.786, 0.810, keyboard);
+      const weight = grokSmooth(0.20, 0.27, z);
+      const start = floor + 0.025;
+      if (y >= start || weight <= 0) continue;
+      const lifted = floor + 0.025 * Math.exp(-(start - y) / 0.025);
+      const dy = (lifted - y) * weight;
+
+      blended.elements.fill(0);
+      for (let k = 0; k < 4; k++) {
+        const w = sw.getComponent(i, k);
+        if (!w) continue;
+        const e = bones[si.getComponent(i, k)].elements;
+        for (let j = 0; j < 16; j++) blended.elements[j] += e[j] * w;
+      }
+      linear.setFromMatrix4(blended);
+      if (Math.abs(linear.determinant()) < 1e-10) continue;
+      const d = new THREE.Vector3(0, dy, 0).applyMatrix3(linear.invert());
+      attr.setXYZ(i, d.x, d.y, d.z);
+    }
+    attr.needsUpdate = true;
+    obj.morphTargetInfluences[1] = 1;
+  }
+}
+
 function prepareGrokModel(source) {
   const model = source;
   model.updateMatrixWorld(true);
@@ -1231,10 +1561,13 @@ function prepareGrokModel(source) {
   const makeToonRamp = (steps) => {
     const data = new Uint8Array(steps.length * 4);
     for (let i = 0; i < steps.length; i++) {
-      const v = steps[i];
-      data[i * 4] = v;
-      data[i * 4 + 1] = v;
-      data[i * 4 + 2] = v;
+      const s = steps[i];
+      const r = Array.isArray(s) ? s[0] : s;
+      const g = Array.isArray(s) ? s[1] : s;
+      const b = Array.isArray(s) ? s[2] : s;
+      data[i * 4] = r;
+      data[i * 4 + 1] = g;
+      data[i * 4 + 2] = b;
       data[i * 4 + 3] = 255;
     }
     const tex = new THREE.DataTexture(data, steps.length, 1, THREE.RGBAFormat);
@@ -1244,11 +1577,16 @@ function prepareGrokModel(source) {
     tex.needsUpdate = true;
     return tex;
   };
-  const hsrFaceRamp = makeToonRamp([212, 236, 255]);
-  const hsrBodyRamp = makeToonRamp([150, 208, 255]);
-  const hsrDarkRamp = makeToonRamp([135, 198, 255]);
-  const HSR_FACE_NAMES = new Set(["face_skin", "face_eyeiris", "face_eyewhite", "face_eyelash", "face_brow"]);
-  const HSR_BODY_NAMES = new Set(["body_skin", "hair_blonde", "cloth_crimson", "cloth_whitelace", "cloth_stocking"]);
+  // Radiant mostly-unshadowed ramp for eyes, warm-peach shadow band for anime skin,
+  // and crisp 3-step HSR ramps for hair and gothic cloth.
+  const hsrEyeRamp = makeToonRamp([240, 250, 255]);
+  const hsrSkinRamp = makeToonRamp([[235, 210, 204], [248, 236, 232], [255, 255, 255]]);
+  const hsrBodyRamp = makeToonRamp([158, 212, 255]);
+  const hsrDarkRamp = makeToonRamp([138, 198, 255]);
+  const HSR_EYE_NAMES = new Set(["face_eyeiris", "face_eyewhite", "face_eyehighlight"]);
+  const HSR_SKIN_NAMES = new Set(["face_skin", "body_skin"]);
+  const HSR_FACE_NAMES = new Set(["face_eyelash", "face_brow"]);
+  const HSR_BODY_NAMES = new Set(["hair_blonde", "cloth_crimson", "cloth_whitelace", "cloth_stocking"]);
   const HSR_DARK_NAMES = new Set(["cloth_gothicblack"]);
   const HSR_METAL_NAMES = new Set(["metal_gold", "metal_obsidianaxe"]);
 
@@ -1301,9 +1639,15 @@ function prepareGrokModel(source) {
         mat.map.needsUpdate = true;
       }
       const key = (mat.name || "").toLowerCase();
-      if (HSR_FACE_NAMES.has(key)) {
+      if (HSR_EYE_NAMES.has(key)) {
         hasHsrMaterials = true;
-        mat = toHsrToon(mat, hsrFaceRamp, 0.22);
+        mat = toHsrToon(mat, hsrEyeRamp, 0.52);
+      } else if (HSR_SKIN_NAMES.has(key)) {
+        hasHsrMaterials = true;
+        mat = toHsrToon(mat, hsrSkinRamp, key === "face_skin" ? 0.22 : 0.14);
+      } else if (HSR_FACE_NAMES.has(key)) {
+        hasHsrMaterials = true;
+        mat = toHsrToon(mat, hsrEyeRamp, 0.18);
       } else if (HSR_BODY_NAMES.has(key)) {
         hasHsrMaterials = true;
         mat = toHsrToon(mat, hsrBodyRamp, 0.10);
@@ -1355,6 +1699,31 @@ function prepareGrokModel(source) {
     });
     obj.material = isArr ? nextList : nextList[0];
   });
+  if (hasHsrMaterials) {
+    const nightUniform = { value: 0 };
+    for (const mat of materials) {
+      const key = (mat.name || "").toLowerCase();
+      if (HSR_EYE_NAMES.has(key) || HSR_SKIN_NAMES.has(key) || HSR_FACE_NAMES.has(key) ||
+          HSR_BODY_NAMES.has(key) || HSR_DARK_NAMES.has(key) || HSR_METAL_NAMES.has(key)) {
+        styleGrokHsrMaterial(mat, key, nightUniform);
+      }
+    }
+    model.traverse((obj) => {
+      if (!obj.isMesh) return;
+      const list = Array.isArray(obj.material) ? obj.material : [obj.material];
+      if (list.some((mat) => mat && mat.name && mat.name.startsWith("Face_"))) {
+        obj.receiveShadow = false;
+        obj.castShadow = false;
+      }
+    });
+    const updateNight = () => {
+      const hour = readSceneHour();
+      const day = grokSmooth(5.5, 7.5, hour) * (1 - grokSmooth(16.8, 19.5, hour));
+      nightUniform.value = 1 - day;
+    };
+    updateNight();
+    model.userData.updateHsrLighting = updateNight;
+  }
   if (hasHsrMaterials) {
     // Subtle warm rim-light fill so hair, shoulders, and obsidian dress pop cleanly.
     const rim = new THREE.PointLight(0xfff1dc, 0.42, 3.0, 2);
@@ -1619,6 +1988,10 @@ export function createCharacter(bot, slot, audience) {
     mug.rotation.set(0, 0, 0);
     if (rig.articulated) {
       mug.name = "coffee-mug";
+      for (const part of [mugBody, mugHandle]) {
+        part.material.emissive.setHex(0xf4efe6);
+        part.material.emissiveIntensity = 0.35;
+      }
       // Smoother porcelain cup, sized to the VRoid hand.
       mugBody.geometry.dispose();
       mugBody.geometry = new THREE.CylinderGeometry(0.075, 0.065, 0.13, 24);
@@ -1724,6 +2097,7 @@ export function createCharacter(bot, slot, audience) {
 
   function animateArticulatedGrok(time, sitting, working, bodyBob) {
     const rig = grokRig;
+    rig.model.userData.updateHsrLighting?.();
     const nodes = rig.nodes;
     const V = (x, y, z) => new THREE.Vector3(x, y, z);
     const walking = life.mode === "walk";
@@ -1769,6 +2143,12 @@ export function createCharacter(bot, slot, audience) {
     }
 
     for (const mesh of rig.seatedMorphs) mesh.morphTargetInfluences[0] = sitting ? 1 : 0;
+    if (rig.deskCorrections) {
+      for (const mesh of rig.deskCorrections) {
+        mesh.morphTargetInfluences[0] = sitting ? 1 : 0;
+        mesh.morphTargetInfluences[1] = sitting && life.mode === "desk" ? 1 : 0;
+      }
+    }
 
     hover.position.x = 0;
     hover.position.z = 0;
@@ -1852,7 +2232,7 @@ export function createCharacter(bot, slot, audience) {
         }
         const fingers = direction(-sign * 0.12, -0.16 + tap * 0.20, 1);
         const palm = direction(-sign * 0.10, -1, 0);
-        solveGrokArm(rig, side, target, direction(sign * 0.65, -1, -0.35), palm, fingers);
+        solveGrokArm(rig, side, target, life.seated ? direction(sign * 0.65, -1, -0.35) : direction(sign * 1.0, -0.30, -0.20), palm, fingers);
       }
     }
 
@@ -1861,26 +2241,26 @@ export function createCharacter(bot, slot, audience) {
       head.updateWorldMatrix(true, false);
       // Mouth position relative to the head pivot, in model units.
       const mouth = head.localToWorld(V(0, 0.078, 0.116));
-      const tilt = -0.48 * sip;
+      const tilt = -0.36 * sip;
       const mugQuat = frame.clone().multiply(new THREE.Quaternion().setFromAxisAngle(V(1, 0, 0), tilt));
 
       const holdCenter = point(0.105 + sway * 0.006, 1.075 + hover.position.y + Math.sin(time * 1.65 + phase) * 0.004, 0.235);
       // At the peak, the near rim of the cup meets her lips.
       const rimOffset = V(0, 0.030, -0.034).applyQuaternion(mugQuat);
-      const sipCenter = mouth.clone().sub(rimOffset).add(V(0, 0.002, 0.008).applyQuaternion(frame));
+      const sipCenter = mouth.clone().sub(rimOffset).add(V(0, -0.002, 0.018).applyQuaternion(frame));
       const center = holdCenter.lerp(sipCenter, sip);
 
       // The handle points toward her left hand; the palm rests against it.
       const handleDir = V(1, 0, 0).applyQuaternion(mugQuat);
-      const handTarget = center.clone().addScaledVector(handleDir, 0.073);
+      const handTarget = center.clone().addScaledVector(handleDir, 0.080);
       const palm = handleDir.clone().negate();
-      const fingers = direction(-0.12, 0.20 + 0.35 * sip, 1);
-      solveGrokArm(rig, "L", handTarget, direction(0.8, -1, -0.15), palm, fingers);
+      const fingers = direction(0.10, -0.10 + 0.15 * sip, 1);
+      solveGrokArm(rig, "L", handTarget, direction(0.85 + 0.45 * sip, -1 + 0.25 * sip, -0.15), palm, fingers);
 
       const hand = nodes.Hand_L.node;
       hand.updateWorldMatrix(true, false);
       const actualHand = hand.getWorldPosition(new THREE.Vector3());
-      const attachedCenter = actualHand.addScaledVector(handleDir, -0.073);
+      const attachedCenter = actualHand.addScaledVector(handleDir, -0.080);
       mug.position.copy(hand.worldToLocal(attachedCenter));
       setGrokWorldQuaternion(mug, mugQuat);
     }
@@ -1892,8 +2272,8 @@ export function createCharacter(bot, slot, audience) {
         // Stand upright beside the chair, with the broad blade turned along
         // the cubicle so it clears both the desk and the divider.
         const atDesk = life.mode === "desk";
-        const x = atDesk ? 0.79 : -0.62;
-        const z = 0;
+        const x = atDesk ? 0.74 : -0.62;
+        const z = atDesk ? -0.16 : 0;
         const yaw = atDesk ? Math.PI / 2 : 0.35;
         const q = frame.clone().multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0)));
         axe.position.copy(axe.parent.worldToLocal(point(x, 0, z)));
@@ -1921,6 +2301,8 @@ export function createCharacter(bot, slot, audience) {
       }
     }
     root.updateMatrixWorld(true);
+    if (sitting && life.mode === "desk" && !rig.deskCorrections) fitGrokToDesk(rig, root);
+    clearGrokSleeves(rig, root, sitting && life.mode === "desk");
   }
 
   function step(time, dt) {
