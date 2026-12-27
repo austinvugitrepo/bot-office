@@ -12,6 +12,10 @@ const ROOT = "/workspace/bot-office";
 const STATUS = path.join(ROOT, "status.json");
 const AGENTS = "/home/box/agent-data/agents";
 const STORE_AGENTS = "/cursor/stores/user/grok-bot/agents";
+const STORES = "/cursor/stores";
+const WINDOW_ASSIGNMENTS = "/home/box/.sand-window-assignments.json";
+const WINDOW_USED = "/tmp/sand-window-used.d";
+const MONITOR_BUSY = "/tmp/sand-monitor-busy-";
 const SEARCH_INDEX = "/home/box/agent-data/search-index.db";
 const SEARCH_INDEX_DISABLED = "/home/box/agent-data/search-index.db.disabled.json";
 const HEARTBEATS = "/tmp/bot-office-heartbeats.json";
@@ -28,6 +32,12 @@ const BUILD_HOLD_MS = 90 * 1000;
 const MANUAL_HOLD_MS = 5 * 60 * 1000;
 const WORKING_REFRESH_MS = 90 * 1000;
 const VALID_STATES = new Set(["working", "idle", "away"]);
+const BULK_SYNC_WINDOW_MS = 15 * 1000;
+const BULK_SYNC_MIN_BOTS = 3;
+const CLOCK_SKEW_MS = 60 * 1000;
+// Only user/bot content counts. The host periodically opens every agent's store.db,
+// which updates store.db-shm even when no bot is doing anything.
+const CONTENT_DIRS = ["attachments", "assets", "voice-calls"];
 
 const BOTS = [
   { id: "grok", uuid: "ba491817-c539-48b0-bca1-4693b86b736b" },
@@ -128,25 +138,231 @@ function newestPathMtime(paths) {
 }
 
 let searchDb = null;
-function searchIndexDisabled() {
-  // The host writes this marker when it disables the search index; existence alone counts
-  // (the marker may be unreadable to us).
-  try { fs.lstatSync(SEARCH_INDEX_DISABLED); return true; } catch (e) { return e && e.code !== "ENOENT"; }
+let searchDbIno = null;
+function closeSearchDb() {
+  if (searchDb) { try { searchDb.close(); } catch { /* ignore */ } }
+  searchDb = null;
+  searchDbIno = null;
 }
-function lastMessageTimes() {
+
+function validTime(t, now) {
+  return Number.isFinite(t) && t > 0 && t <= now + CLOCK_SKEW_MS;
+}
+
+function lastMessageTimes(now) {
   const out = {};
-  // search-index.db is only a fallback while it is enabled.
-  if (searchIndexDisabled()) {
-    if (searchDb) { try { searchDb.close(); } catch { /* ignore */ } searchDb = null; }
-    return out;
-  }
+  // search-index.db.disabled.json is a per-agent list, not a global off switch.
+  // Disabled agents are purged from the index by the host. Honor the list when it
+  // is readable (the host normally keeps it private), and read only timestamps.
+  const disabled = new Set();
   try {
-    if (!searchDb) searchDb = new DatabaseSync(SEARCH_INDEX, { readOnly: true });
-    for (const r of searchDb.prepare("select agent_id, max(timestamp_ms) t from messages group by agent_id").all()) {
-      out[r.agent_id] = Number(r.t) || 0;
+    const raw = JSON.parse(fs.readFileSync(SEARCH_INDEX_DISABLED, "utf8"));
+    if (Array.isArray(raw)) {
+      for (const item of raw) if (Array.isArray(item) && typeof item[0] === "string") disabled.add(item[0]);
     }
-  } catch (e) {
-    searchDb = null;
+  } catch { /* missing or private marker */ }
+  try {
+    const st = fs.statSync(SEARCH_INDEX);
+    if (searchDb && searchDbIno !== st.ino) closeSearchDb();
+    if (!searchDb) {
+      searchDb = new DatabaseSync(SEARCH_INDEX, { readOnly: true });
+      searchDbIno = st.ino;
+    }
+    const since = now - WORKING_MS;
+    const until = now + CLOCK_SKEW_MS;
+    const add = (rows) => {
+      for (const r of rows) {
+        const t = Number(r.t) || 0;
+        if (!disabled.has(r.agent_id) && validTime(t, now)) out[r.agent_id] = Math.max(out[r.agent_id] || 0, t);
+      }
+    };
+    add(searchDb.prepare("select agent_id, max(timestamp_ms) t from messages where timestamp_ms > ? and timestamp_ms <= ? group by agent_id").all(since, until));
+    try {
+      add(searchDb.prepare("select agent_id, max(timestamp_ms) t from media where timestamp_ms > ? and timestamp_ms <= ? group by agent_id").all(since, until));
+    } catch { /* older index without media table */ }
+  } catch {
+    closeSearchDb();
+  }
+  return out;
+}
+
+function fileTime(p, now) {
+  try {
+    const st = fs.lstatSync(p);
+    return st.isFile() && validTime(st.mtimeMs, now) ? st.mtimeMs : 0;
+  } catch { return 0; }
+}
+
+function contentFileTimes(dir, now, out = []) {
+  const walk = (d, depth) => {
+    let ents;
+    try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) {
+      if (e.name.startsWith(".") || e.isSymbolicLink()) continue;
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) { if (depth < 8) walk(p, depth + 1); continue; }
+      if (!e.isFile()) continue;
+      if (/(?:\.db(?:-(?:wal|shm|journal))?|\.sqlite3?(?:-(?:wal|shm|journal))?|\.tmp|\.lock|\.part)$/i.test(e.name)) continue;
+      if (["profile.json", "settings.json", "group.json"].includes(e.name)) continue;
+      const t = fileTime(p, now);
+      if (t && now - t < WORKING_MS) out.push(t);
+    }
+  };
+  try { if (!fs.lstatSync(dir).isDirectory()) return out; } catch { return out; }
+  walk(dir, 0);
+  return out;
+}
+
+function agentStoreRoots() {
+  const roots = [AGENTS, STORE_AGENTS];
+  try {
+    for (const name of fs.readdirSync(STORES)) {
+      if (name.startsWith("store-")) roots.push(path.join(STORES, name, "grok-bot", "agents"));
+    }
+  } catch { /* stores not mounted */ }
+  return roots;
+}
+
+// A host sync/restore can rewrite content for many bots at once. Suppress those
+// file events, while leaving independent chat, command, and heartbeat signals intact.
+function filterBulkSync(events, category, now) {
+  const sorted = events.slice().sort((a, b) => a.t - b.t);
+  const suppressed = new Set();
+  for (let i = 0; i < sorted.length; i++) {
+    let j = i;
+    const bots = new Set();
+    while (j < sorted.length && sorted[j].t - sorted[i].t <= BULK_SYNC_WINDOW_MS) {
+      bots.add(sorted[j].bot);
+      j++;
+    }
+    if (bots.size >= BULK_SYNC_MIN_BOTS) {
+      for (let k = i; k < j; k++) suppressed.add(sorted[k].bot + ":" + sorted[k].t);
+    }
+  }
+  snapshot.suppressed ||= {};
+  const saved = snapshot.suppressed[category] ||= {};
+  for (const [key, t] of Object.entries(saved)) {
+    if (now - t >= WORKING_MS) delete saved[key];
+  }
+  let newly = 0;
+  for (const e of sorted) {
+    const key = e.bot + ":" + e.t;
+    if (suppressed.has(key) && !saved[key]) { saved[key] = e.t; newly++; }
+  }
+  if (newly) {
+    const bots = [...new Set(sorted.filter((e) => suppressed.has(e.bot + ":" + e.t)).map((e) => e.bot))];
+    log("ignored bulk " + category + " sync across " + bots.length + " bots: " + bots.join(", "));
+  }
+  const out = {};
+  for (const e of sorted) {
+    if (!saved[e.bot + ":" + e.t]) out[e.bot] = Math.max(out[e.bot] || 0, e.t);
+  }
+  return out;
+}
+
+function windowMap() {
+  // Read only the assignments mapping; never publish or log the rest of this file.
+  const raw = readJson(WINDOW_ASSIGNMENTS);
+  const assignments = raw && raw.assignments && typeof raw.assignments === "object" ? raw.assignments : {};
+  const byWindow = new Map();
+  const byBot = new Map();
+  for (const bot of BOTS) {
+    const n = Number(assignments[bot.uuid]);
+    if (!Number.isInteger(n) || n < 2) continue;
+    byWindow.set(String(n), bot.id);
+    byBot.set(bot.id, String(n));
+  }
+  return { byWindow, byBot };
+}
+
+// Commands launched by the execution daemon carry CURSOR_CONVERSATION_ID and the
+// owning bot's DISPLAY, including commands from its subagents. Detached daemons
+// inherit those variables too, so only count processes still under an exec daemon.
+function detectAgentProcesses(windows) {
+  const out = {};
+  const procs = new Map();
+  let pids = [];
+  try { pids = fs.readdirSync("/proc").filter((x) => /^\d+$/.test(x)); } catch { return out; }
+  const daemons = new Set();
+  for (const pid of pids) {
+    try {
+      const st = fs.readFileSync("/proc/" + pid + "/stat", "utf8");
+      const fields = st.slice(st.lastIndexOf(")") + 2).split(" ");
+      procs.set(pid, { state: fields[0], ppid: fields[1] });
+      if (fields[0] === "Z") continue;
+      const exe = fs.readlinkSync("/proc/" + pid + "/exe");
+      if (exe === "/exec-daemon/node") {
+        const args = fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").split("\0");
+        if (args[1] === "/exec-daemon/index.js" && args[2] === "serve") daemons.add(pid);
+      }
+    } catch { /* process exited or belongs to another user */ }
+  }
+  const byUuid = new Map(BOTS.map((b) => [b.uuid, b.id]));
+  for (const [pid, info] of procs) {
+    if (info.state === "Z" || info.state === "X" || Number(pid) === process.pid || daemons.has(pid)) continue;
+    let parent = info.ppid;
+    let attached = false;
+    for (let i = 0; i < 64 && parent && parent !== "0"; i++) {
+      if (daemons.has(parent)) { attached = true; break; }
+      const up = procs.get(parent);
+      if (!up) break;
+      parent = up.ppid;
+    }
+    if (!attached) continue;
+    try {
+      let conversation = "";
+      let display = "";
+      for (const item of fs.readFileSync("/proc/" + pid + "/environ", "utf8").split("\0")) {
+        if (item.startsWith("CURSOR_CONVERSATION_ID=")) conversation = item.slice("CURSOR_CONVERSATION_ID=".length);
+        else if (item.startsWith("DISPLAY=")) display = item.slice("DISPLAY=".length);
+      }
+      if (!conversation) continue;
+      const bot = byUuid.get(conversation) || windows.byWindow.get(display.replace(/^:/, "").split(".")[0]);
+      if (bot) out[bot] = true;
+    } catch { /* process exited or unreadable */ }
+  }
+  return out;
+}
+
+function collectActivity(now) {
+  const roots = agentStoreRoots();
+  const files = [];
+  const tools = [];
+  const windows = windowMap();
+  const messages = lastMessageTimes(now);
+  const processes = detectAgentProcesses(windows);
+  const inflight = {};
+  for (const bot of BOTS) {
+    for (const root of roots) {
+      for (const dir of CONTENT_DIRS) {
+        for (const t of contentFileTimes(path.join(root, bot.uuid, dir), now)) files.push({ bot: bot.id, t });
+      }
+    }
+    const n = windows.byBot.get(bot.id);
+    if (!n) continue;
+    for (const p of [path.join(WINDOW_USED, n), MONITOR_BUSY + n]) {
+      const t = fileTime(p, now);
+      if (t && now - t < WORKING_MS) tools.push({ bot: bot.id, t });
+    }
+    try {
+      if (fs.lstatSync(path.join(WINDOW_USED, n + ".inflight")).isFile()) inflight[bot.id] = true;
+    } catch { /* no request in flight */ }
+  }
+  const fileActivity = filterBulkSync(files, "file", now);
+  const processMemory = snapshot.processActivity ||= {};
+  const out = {};
+  const toolActivity = {};
+  for (const e of tools) toolActivity[e.bot] = Math.max(toolActivity[e.bot] || 0, e.t);
+  for (const bot of BOTS) {
+    if (processes[bot.id]) processMemory[bot.id] = now;
+    if (processMemory[bot.id] && now - processMemory[bot.id] >= WORKING_MS) delete processMemory[bot.id];
+    const sources = [];
+    const recent = (t) => validTime(t, now) && now - t < WORKING_MS;
+    if (recent(messages[bot.uuid])) sources.push("chat");
+    if (recent(fileActivity[bot.id])) sources.push("files");
+    if (recent(toolActivity[bot.id]) || inflight[bot.id]) sources.push("tools");
+    if (recent(processMemory[bot.id])) sources.push("process");
+    out[bot.id] = { active: sources.length > 0, sources };
   }
   return out;
 }
@@ -296,7 +512,7 @@ function runTick() {
   const list = botsOf(doc);
   if (!list) { log("status.json unreadable or unexpected shape; skipping tick"); return; }
 
-  const msgTimes = lastMessageTimes();
+  const activity = collectActivity(now);
   const heartbeats = readHeartbeats(now);
   const proc = detectProcesses();
   const prompt = latestPrompt();
@@ -346,13 +562,8 @@ function runTick() {
     const entry = byId.get(bot.id);
     if (!entry) continue;
 
-    const fileM = newestFileMtime(path.join(AGENTS, bot.uuid));
-    const storeM = newestFileMtime(path.join(STORE_AGENTS, bot.uuid));
-    const msgM = msgTimes[bot.uuid] || 0;
-    const last = Math.max(fileM, storeM, msgM);
-    const age = last ? now - last : Infinity;
     // Default inactive bots to idle (no away cliff) so unused bots stay lively in the office.
-    let state = age < WORKING_MS ? "working" : "idle";
+    let state = activity[bot.id].active ? "working" : "idle";
 
     let forced = null;
     if (bot.id === "coder") {
@@ -449,4 +660,8 @@ process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
 
 tick();
+try {
+  const initial = collectActivity(Date.now());
+  log("initial activity: " + BOTS.map((b) => b.id + "=" + (initial[b.id].sources.join("+") || "none")).join(", "));
+} catch (e) { log("initial activity error: " + (e && e.message || e)); }
 setTimeout(() => { if (!stopping) schedulePush("startup sync"); }, 1000);
