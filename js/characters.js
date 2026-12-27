@@ -1569,14 +1569,16 @@ export function createCharacter(bot, slot, audience) {
           bodyPitch = lean * 0.7;
         }
         poseNode(nodes, "Head", -0.06 + nod, glance, Math.sin(time * 1.1 + phase) * 0.04);
+        // In +Z-forward right-handed space, Arm_L (+X) reaches INWARD toward
+        // the keyboard with negative ry/rz, and Arm_R (-X) with positive ry/rz.
         if (nodes.Forearm_L || nodes.Forearm_R) {
-          poseNode(nodes, "Arm_L", -0.52 + tapL * 0.35, 0.12, 0.06);
-          poseNode(nodes, "Arm_R", -0.52 + tapR * 0.35, -0.12, -0.06);
-          poseNode(nodes, "Forearm_L", -0.82 + tapL * 1.15, 0.1, 0);
-          poseNode(nodes, "Forearm_R", -0.82 + tapR * 1.15, -0.1, 0);
+          poseNode(nodes, "Arm_L", -0.58 + tapL * 0.32, -0.22, -0.14);
+          poseNode(nodes, "Arm_R", -0.58 + tapR * 0.32, 0.22, 0.14);
+          poseNode(nodes, "Forearm_L", -0.86 + tapL * 1.1, -0.18, 0);
+          poseNode(nodes, "Forearm_R", -0.86 + tapR * 1.1, 0.18, 0);
         } else {
-          poseNode(nodes, "Arm_L", -0.82 + tapL, 0.14, 0.08);
-          poseNode(nodes, "Arm_R", -0.82 + tapR, -0.14, -0.08);
+          poseNode(nodes, "Arm_L", -0.92 + tapL, -0.26, -0.18);
+          poseNode(nodes, "Arm_R", -0.92 + tapR, 0.26, 0.18);
         }
         poseNode(nodes, "Twintail_L", 0.05 + Math.abs(tapL) * 0.25, 0, 0.08 + Math.sin(time * 2.2 + phase) * 0.07 * burst);
         poseNode(nodes, "Twintail_R", 0.05 + Math.abs(tapR) * 0.25, 0, -0.08 + Math.sin(time * 2.2 + phase + 0.6) * 0.07 * burst);
@@ -1591,8 +1593,8 @@ export function createCharacter(bot, slot, audience) {
         const holdForearmX = -0.88 - sip * 0.48;
         poseNode(nodes, "Torso", 0.02 + breathe * 1.5 - sip * 0.03, sway * 0.05, sway * 0.025);
         poseNode(nodes, "Head", 0.04 + sip * 0.12, Math.sin(time * 0.55 + phase) * 0.16 * (1 - sip * 0.7), sway * 0.03);
-        poseNode(nodes, "Arm_L", holdArmX, 0.22 + sip * 0.16, 0.04);
-        poseNode(nodes, "Forearm_L", holdForearmX, 0.18 + sip * 0.14, 0);
+        poseNode(nodes, "Arm_L", holdArmX, -(0.22 + sip * 0.16), -0.08);
+        poseNode(nodes, "Forearm_L", holdForearmX, -(0.18 + sip * 0.14), 0);
         poseNode(nodes, "Arm_R", 0.04 + Math.sin(time * 1.1 + phase) * 0.04, 0, -0.04);
         poseNode(nodes, "Forearm_R", -0.22, 0, 0);
         poseNode(nodes, "Twintail_L", 0.03 + sip * 0.05, 0, 0.06 + Math.sin(time * 1.2 + phase) * 0.05);
@@ -1631,8 +1633,8 @@ export function createCharacter(bot, slot, audience) {
         // Thoughtful pondering pose: hand near chin, head tilted up scanning.
         poseNode(nodes, "Torso", -0.03 + breathe, Math.sin(time * 0.45 + phase) * 0.08, 0.03);
         poseNode(nodes, "Head", -0.14 + Math.sin(time * 1.1 + phase) * 0.05, Math.sin(time * 0.55 + phase) * 0.22, 0.08);
-        poseNode(nodes, "Arm_L", -0.68, 0.24, 0.06);
-        poseNode(nodes, "Forearm_L", -1.18 + Math.sin(time * 1.4 + phase) * 0.06, 0.22, 0);
+        poseNode(nodes, "Arm_L", -0.68, -0.26, -0.1);
+        poseNode(nodes, "Forearm_L", -1.18 + Math.sin(time * 1.4 + phase) * 0.06, -0.24, 0);
         poseNode(nodes, "Arm_R", 0.02, 0, -0.04);
         poseNode(nodes, "Forearm_R", -0.22, 0, 0);
         poseNode(nodes, "Twintail_L", 0.03, 0, 0.07 + Math.sin(time * 1.1 + phase) * 0.04);
@@ -1671,8 +1673,8 @@ export function createCharacter(bot, slot, audience) {
         const bite = Math.max(0, Math.sin(time * 2.2 + phase));
         poseNode(nodes, "Torso", 0.03 + breathe, sway * 0.06, sway * 0.03);
         poseNode(nodes, "Head", 0.06 + bite * 0.08, Math.sin(time * 0.9 + phase) * 0.16, 0);
-        poseNode(nodes, "Arm_L", -0.5 - bite * 0.48, 0.22, 0.05);
-        poseNode(nodes, "Forearm_L", -0.85 - bite * 0.45, 0.2, 0);
+        poseNode(nodes, "Arm_L", -0.5 - bite * 0.48, -0.24, -0.08);
+        poseNode(nodes, "Forearm_L", -0.85 - bite * 0.45, -0.22, 0);
         poseNode(nodes, "Arm_R", 0.03, 0, -0.04);
         poseNode(nodes, "Forearm_R", -0.2, 0, 0);
         poseNode(nodes, "Twintail_L", 0.04, 0, 0.08 + bite * 0.06);
