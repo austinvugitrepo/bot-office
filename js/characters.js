@@ -1147,8 +1147,14 @@ function solveGrokArm(rig, side, target, pole, palm, fingers) {
   const inward = new THREE.Vector3(-sign, 0, 0).applyQuaternion(frame);
   const upperPalm = inward.clone().lerp(palm, 0.35).normalize();
   orientGrokBone(arm, upperRest, restPalm, elbow.clone().sub(shoulder), upperPalm);
-  orientGrokBone(fore, foreRest, restPalm, end.clone().sub(elbow), palm);
-  orientGrokBone(hand, foreRest, restPalm, fingers, palm);
+  const forePalm = rig.model.userData.v5Clean && rig.naturalForearmTwist
+    ? inward.clone().lerp(new THREE.Vector3(0, -1, 0), 0.25).normalize()
+    : palm;
+  orientGrokBone(fore, foreRest, restPalm, end.clone().sub(elbow), forePalm);
+  const handRest = rig.model.userData.v5Clean
+    ? (side === "L" ? new THREE.Vector3(-0.03, -1, 0.03) : new THREE.Vector3(-0.06, 0.37, 0.93)).normalize()
+    : foreRest;
+  orientGrokBone(hand, handRest, restPalm, fingers, palm);
 }
 
 // A single skirt bone cannot cover bent thighs and also stay in front of the
@@ -1228,7 +1234,7 @@ function prepareGrokSeatedSkirt(model, nodes) {
       const tx = THREE.MathUtils.lerp(bx, fx, blend);
       const ty = THREE.MathUtils.lerp(by, fy, blend);
       const tz = THREE.MathUtils.lerp(bzSide, fz, blend);
-      const influence = grokSmooth(0, 0.06, down);
+      const influence = grokSmooth(0, 0.06, down) * (model.userData.v5Clean ? w : 1);
       delta[i * 3] = (tx - x) * influence;
       delta[i * 3 + 1] = (ty - y) * influence;
       delta[i * 3 + 2] = (tz - z) * influence;
@@ -1441,6 +1447,11 @@ function fitGrokToDesk(rig, root) {
         }
       }
 
+      if (model.userData.v5Clean && bone.startsWith("Shin_") && ny < 0.025) {
+        // Keep the seated shoes on top of the floor.
+        ny = 0.004 + 0.021 * Math.exp((ny - 0.025) / 0.021);
+      }
+
       // Keep the rear of the dress in front of the chair back.
       if (nz < -0.165 && ny > 0.51) {
         const w = 1 - grokSmooth(0.23, 0.29, Math.abs(nx));
@@ -1512,7 +1523,7 @@ function clearGrokSleeves(rig, root, active) {
       if (!obj.isSkinnedMesh || seen.has(obj.geometry)) return;
       const geo = obj.geometry;
       const mat = obj.material;
-      if (!mat || Array.isArray(mat) || !(mat.name.startsWith("Cloth_") || mat.name === "Metal_Gold")) return;
+      if (!mat || Array.isArray(mat) || !(mat.name.startsWith("Cloth_") || mat.name === "Metal_Gold" || (rig.model.userData.v5Clean && mat.name === "Body_Skin"))) return;
       const si = geo.attributes.skinIndex, sw = geo.attributes.skinWeight;
       if (!si || !sw) return;
       const list = [];
@@ -1533,7 +1544,12 @@ function clearGrokSleeves(rig, root, active) {
         geo.morphAttributes.position = [zero];
         geo.morphTargetsRelative = true;
       }
-      if (geo.morphAttributes.position.length === 1) {
+      // v5-clean stores the dress and sleeves in one mesh. Keep their
+      // corrective morphs separate and preserve the active seated pose.
+      const separate = geo.morphAttributes.position[1]?.name === "GrokDeskClearance";
+      const morphIndex = separate ? 2 : 1;
+      const previous = obj.morphTargetInfluences?.slice() || [];
+      if (geo.morphAttributes.position.length === morphIndex) {
         const attr = new THREE.Float32BufferAttribute(new Float32Array(count * 3), 3);
         attr.name = "GrokSleeveClearance";
         attr.setUsage(THREE.DynamicDrawUsage);
@@ -1543,16 +1559,17 @@ function clearGrokSleeves(rig, root, active) {
         }
       }
       obj.updateMorphTargets();
-      rig.sleeveCorrections.push({ obj, list });
+      previous.forEach((value, i) => { obj.morphTargetInfluences[i] = value; });
+      rig.sleeveCorrections.push({ obj, list, morphIndex });
     });
   }
 
   root.updateMatrixWorld(true);
   const rootInverse = root.matrixWorld.clone().invert();
   const v = new THREE.Vector3();
-  for (const { obj, list } of rig.sleeveCorrections) {
-    const attr = obj.geometry.morphAttributes.position[1];
-    obj.morphTargetInfluences[1] = 0;
+  for (const { obj, list, morphIndex } of rig.sleeveCorrections) {
+    const attr = obj.geometry.morphAttributes.position[morphIndex];
+    obj.morphTargetInfluences[morphIndex] = 0;
     if (!active) continue;
     const si = obj.geometry.attributes.skinIndex;
     const sw = obj.geometry.attributes.skinWeight;
@@ -1591,12 +1608,259 @@ function clearGrokSleeves(rig, root, active) {
       attr.setXYZ(i, d.x, d.y, d.z);
     }
     attr.needsUpdate = true;
-    obj.morphTargetInfluences[1] = 1;
+    obj.morphTargetInfluences[morphIndex] = 1;
   }
+}
+
+// v5-clean was exported from Blender with rotated bone axes and reversed
+// left/right labels. Rebuild an equivalent rest rig in the animation pipeline's
+// axes, preserving the approved mesh and its bind pose.
+function adaptGrokV5Clean(model) {
+  const armL = findNamedNode(model, "Arm_L");
+  const armR = findNamedNode(model, "Arm_R");
+  if (!armL || !armR || !findNamedNode(model, "Armature")) return false;
+  model.updateMatrixWorld(true);
+  const modelInverse = model.matrixWorld.clone().invert();
+  const inModel = (obj) => obj.getWorldPosition(new THREE.Vector3()).applyMatrix4(modelInverse);
+  if (inModel(armL).x >= inModel(armR).x) return false;
+
+  const original = new Map();
+  model.traverse((obj) => original.set(obj, obj.matrixWorld.clone()));
+  const bones = {};
+  model.traverse((obj) => {
+    if (!obj.isBone) return;
+    if (/_[LR]$/.test(obj.name)) {
+      obj.userData.sourceName = obj.name;
+      obj.name = obj.name.replace(/_([LR])$/, (_, side) => side === "L" ? "_R" : "_L");
+    }
+    bones[obj.name] = obj;
+  });
+
+  const V = (x, y, z) => new THREE.Vector3(x, y, z);
+  const joints = {
+    Arm_R: V(-0.155, 1.27, 0),
+    Forearm_R: V(-0.235, 1.10, 0.015),
+    Hand_R: V(-0.345, 1.005, 0.135),
+    Arm_L: V(0.115, 1.26, -0.01),
+    Forearm_L: V(0.185, 1.10, -0.025),
+    Hand_L: V(0.265, 0.935, -0.025),
+    Leg_L: V(0.03, 0.90, 0.015),
+    Shin_L: V(0.0, 0.52, 0.20),
+    Leg_R: V(-0.085, 0.90, -0.005),
+    Shin_R: V(-0.065, 0.48, -0.10),
+  };
+
+  const axe = bones.Axe;
+  if (axe && bones.Hand_R) {
+    // The approved preview holds the axe in her anatomical right hand.
+    bones.Hand_R.add(axe);
+    joints.Axe = V(-0.35, 0.03, 0.22);
+  }
+
+  const modelQ = model.getWorldQuaternion(new THREE.Quaternion());
+  model.updateMatrixWorld(true);
+  const visit = (obj) => {
+    if (obj !== model) {
+      let target;
+      if (obj.isBone) {
+        const localPos = joints[obj.name] || new THREE.Vector3().setFromMatrixPosition(original.get(obj)).applyMatrix4(modelInverse);
+        target = new THREE.Matrix4().compose(localPos.clone().applyMatrix4(model.matrixWorld), modelQ, V(1, 1, 1));
+      } else {
+        target = original.get(obj).clone();
+      }
+      const local = obj.parent.matrixWorld.clone().invert().multiply(target);
+      local.decompose(obj.position, obj.quaternion, obj.scale);
+      obj.updateMatrixWorld(true);
+    }
+    for (const child of obj.children) visit(child);
+  };
+  visit(model);
+
+  if (axe) {
+    // Put the axe origin at the bottom tip, with its handle along local +Y.
+    for (const child of axe.children) {
+      child.position.set(0, 1.03, 0);
+      child.quaternion.identity();
+      child.scale.set(1, 1, 1);
+    }
+  }
+  model.updateMatrixWorld(true);
+
+  const skeletons = new Set();
+  model.traverse((obj) => { if (obj.isSkinnedMesh) skeletons.add(obj.skeleton); });
+  for (const skeleton of skeletons) {
+    skeleton.bones.forEach((bone, i) => {
+      const bind = original.get(bone).clone().multiply(skeleton.boneInverses[i]);
+      skeleton.boneInverses[i] = bone.matrixWorld.clone().invert().multiply(bind);
+    });
+  }
+
+  const interpolate = (y, points) => {
+    if (y <= points[0][0]) return points[0].slice(1);
+    for (let k = 1; k < points.length; k++) {
+      if (y <= points[k][0]) {
+        const a = points[k - 1], b = points[k];
+        const t = (y - a[0]) / (b[0] - a[0]);
+        return a.slice(1).map((v, i) => THREE.MathUtils.lerp(v, b[i + 1], t));
+      }
+    }
+    return points[points.length - 1].slice(1);
+  };
+  const segment = (p, a, b) => {
+    const ab = b.clone().sub(a);
+    const t = THREE.MathUtils.clamp(p.clone().sub(a).dot(ab) / ab.lengthSq(), 0, 1);
+    return p.distanceTo(a.clone().addScaledVector(ab, t));
+  };
+  const frontLeg = [[0, -0.05, 0.30], [0.12, -0.035, 0.27], [0.25, -0.055, 0.25], [0.40, -0.055, 0.23], [0.52, 0, 0.20], [0.65, 0, 0.13], [0.78, 0.025, 0.08], [0.92, 0.03, 0.01]];
+  const backLeg = [[0, -0.035, -0.17], [0.12, -0.035, -0.18], [0.30, -0.075, -0.15], [0.48, -0.065, -0.10], [0.65, -0.055, -0.035], [0.78, -0.075, -0.01], [0.92, -0.085, 0]];
+  const frontRadius = [[0, 0.065], [0.12, 0.055], [0.30, 0.065], [0.50, 0.075], [0.65, 0.085], [0.80, 0.10], [0.90, 0.09]];
+  const backRadius = [[0, 0.06], [0.12, 0.055], [0.30, 0.06], [0.50, 0.065], [0.65, 0.07], [0.80, 0.075], [0.90, 0.08]];
+
+  // The exported body assigned most of the legs and lower sleeves to Skirt.
+  // Reassign those regions to the limbs, blending smoothly across each joint.
+  model.traverse((obj) => {
+    if (!obj.isSkinnedMesh || obj.material?.name !== "Body_Skin") return;
+    const geo = obj.geometry;
+    const pos = geo.attributes.position;
+    const boneIndex = Object.fromEntries(obj.skeleton.bones.map((bone, i) => [bone.name, i]));
+    const count = pos.count;
+    const nb = obj.skeleton.bones.length;
+    let weights = new Float32Array(count * nb);
+    const add = (i, name, w) => {
+      if (w > 0 && boneIndex[name] !== undefined) weights[i * nb + boneIndex[name]] += w;
+    };
+    const arms = {
+      R: [joints.Arm_R, joints.Forearm_R, joints.Hand_R, V(-0.35, 1.05, 0.30)],
+      L: [joints.Arm_L, joints.Forearm_L, joints.Hand_L, V(0.32, 0.82, 0)],
+    };
+    const p = V(0, 0, 0);
+    for (let i = 0; i < count; i++) {
+      p.fromBufferAttribute(pos, i);
+      const { x, y, z } = p;
+      let remaining = 1;
+
+      for (const side of ["L", "R"]) {
+        const a = arms[side];
+        const distances = [segment(p, a[0], a[1]), segment(p, a[1], a[2]), segment(p, a[2], a[3])];
+        let w = 1 - grokSmooth(0.075, 0.13, Math.min(...distances));
+        if (side === "R") {
+          w *= grokSmooth(0.13, 0.18, -x) * grokSmooth(0.91, 0.96, y);
+        } else {
+          w *= grokSmooth(0.105, 0.15, x) * grokSmooth(0.79, 0.84, y) * (1 - grokSmooth(0.07, 0.12, z));
+        }
+        w = Math.min(w, remaining);
+        if (w <= 0) continue;
+        const handDist = p.distanceTo(a[2]);
+        const elbowDist = p.distanceTo(a[1]);
+        let hand = 0, fore = 0;
+        if (side === "R") {
+          hand = grokSmooth(0.09, 0.17, z) * grokSmooth(0.27, 0.32, -x);
+          fore = Math.max(grokSmooth(0.20, 0.26, -x), 1 - grokSmooth(1.06, 1.13, y));
+        } else {
+          hand = (1 - grokSmooth(0.91, 0.96, y)) * grokSmooth(0.23, 0.28, x);
+          fore = 1 - grokSmooth(1.06, 1.14, y);
+        }
+        fore = Math.max(fore, hand);
+        add(i, "Hand_" + side, w * hand);
+        add(i, "Forearm_" + side, w * (fore - hand));
+        add(i, "Arm_" + side, w * (1 - fore));
+        remaining -= w;
+      }
+
+      if (y < 0.95 && remaining > 0) {
+        const legs = [];
+        for (const side of ["L", "R"]) {
+          const [cx, cz] = interpolate(y, side === "L" ? frontLeg : backLeg);
+          const r = interpolate(y, side === "L" ? frontRadius : backRadius)[0];
+          const axisZ = y < 0.13 ? THREE.MathUtils.clamp(z, side === "L" ? 0.22 : -0.24, side === "L" ? 0.40 : -0.08) : cz;
+          const d = Math.hypot((x - cx) / r, (z - axisZ) / (r * 1.15));
+          legs.push({ side, d, w: (1 - grokSmooth(0.85, 1.25, d)) * (1 - grokSmooth(0.86, 0.95, y)) });
+        }
+        legs.sort((a, b) => a.d - b.d);
+        const leg = legs[0];
+        const w = Math.min(remaining, leg.w);
+        const knee = leg.side === "L" ? 0.52 : 0.48;
+        const shin = 1 - grokSmooth(knee - 0.05, knee + 0.05, y);
+        add(i, "Shin_" + leg.side, w * shin);
+        add(i, "Leg_" + leg.side, w * (1 - shin));
+        remaining -= w;
+      }
+
+      const upper = grokSmooth(0.93, 1.00, y);
+      const torso = grokSmooth(0.97, 1.12, y);
+      add(i, "Skirt", remaining * (1 - upper));
+      add(i, "Body", remaining * upper * (1 - torso));
+      add(i, "Torso", remaining * upper * torso);
+    }
+
+    // Smooth across UV seams so adjacent vertices deform together.
+    const welded = new Map();
+    const ids = new Int32Array(count);
+    for (let i = 0; i < count; i++) {
+      const key = Math.round(pos.getX(i) * 100000) + "," + Math.round(pos.getY(i) * 100000) + "," + Math.round(pos.getZ(i) * 100000);
+      if (!welded.has(key)) welded.set(key, welded.size);
+      ids[i] = welded.get(key);
+    }
+    const wn = welded.size;
+    const neighbors = Array.from({ length: wn }, () => new Set());
+    const index = geo.index;
+    if (index) {
+      for (let k = 0; k < index.count; k += 3) {
+        const tri = [ids[index.getX(k)], ids[index.getX(k + 1)], ids[index.getX(k + 2)]];
+        for (let a = 0; a < 3; a++) {
+          const b = tri[(a + 1) % 3];
+          if (tri[a] !== b) {
+            neighbors[tri[a]].add(b);
+            neighbors[b].add(tri[a]);
+          }
+        }
+      }
+    }
+    let current = new Float32Array(wn * nb);
+    for (let i = 0; i < count; i++) {
+      for (let b = 0; b < nb; b++) current[ids[i] * nb + b] = weights[i * nb + b];
+    }
+    for (let iteration = 0; iteration < 2; iteration++) {
+      const next = new Float32Array(current.length);
+      for (let i = 0; i < wn; i++) {
+        const ns = neighbors[i];
+        const n = ns.size;
+        for (let b = 0; b < nb; b++) {
+          let sum = 0;
+          for (const j of ns) sum += current[j * nb + b];
+          next[i * nb + b] = n ? current[i * nb + b] * 0.6 + 0.4 * sum / n : current[i * nb + b];
+        }
+      }
+      current = next;
+    }
+
+    const si = new Uint16Array(count * 4);
+    const sw = new Float32Array(count * 4);
+    for (let i = 0; i < count; i++) {
+      const entries = [];
+      for (let b = 0; b < nb; b++) {
+        const w = current[ids[i] * nb + b];
+        if (w > 1e-5) entries.push([b, w]);
+      }
+      entries.sort((a, b) => b[1] - a[1]);
+      const top = entries.slice(0, 4);
+      const total = top.reduce((sum, e) => sum + e[1], 0) || 1;
+      top.forEach(([b, w], k) => {
+        si[i * 4 + k] = b;
+        sw[i * 4 + k] = w / total;
+      });
+    }
+    geo.setAttribute("skinIndex", new THREE.Uint16BufferAttribute(si, 4));
+    geo.setAttribute("skinWeight", new THREE.Float32BufferAttribute(sw, 4));
+  });
+
+  model.userData.v5Clean = true;
+  return true;
 }
 
 function prepareGrokModel(source) {
   const model = source;
+  adaptGrokV5Clean(model);
   model.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(model);
   const size = new THREE.Vector3();
@@ -1615,6 +1879,10 @@ function prepareGrokModel(source) {
     // The wide axe makes the overall bounding box asymmetric. Center the
     // character on her skeleton so she sits in the middle of the chair.
     const origin = anatomicalRoot.getWorldPosition(new THREE.Vector3());
+    if (model.userData.v5Clean) {
+      const body = findNamedNode(model, "Body");
+      if (body) origin.x = body.getWorldPosition(new THREE.Vector3()).x;
+    }
     model.position.x -= origin.x;
     model.position.z -= origin.z;
   } else {
@@ -1859,7 +2127,17 @@ function prepareGrokModel(source) {
       const pos = obj.geometry.attributes.position;
       const list = [];
       for (let i = 0; i < pos.count; i++) {
-        if (pos.getY(i) < 0.16) list.push(i);
+        if (pos.getY(i) < 0.16) {
+          if (model.userData.v5Clean) {
+            const si = obj.geometry.attributes.skinIndex, sw = obj.geometry.attributes.skinWeight;
+            let foot = 0;
+            for (let k = 0; k < 4; k++) {
+              if (obj.skeleton.bones[si.getComponent(i, k)].name.startsWith("Shin_")) foot += sw.getComponent(i, k);
+            }
+            if (foot < 0.5) continue;
+          }
+          list.push(i);
+        }
       }
       if (list.length) rig.soles.push({ obj, list });
       obj.frustumCulled = false;
@@ -2172,7 +2450,8 @@ export function createCharacter(bot, slot, audience) {
 
     // Correct the VRoid A-pose: bring the upper arms inward so they hang
     // naturally beside the skirt. Keep the axe-side arm slightly farther out.
-    const relaxedArms = !sitting && !coffee && !(life.mode === "dwell" && life.kind === "stretch");
+    const v5 = !!rig.model.userData.v5Clean;
+    const relaxedArms = !v5 && !sitting && !coffee && !(life.mode === "dwell" && life.kind === "stretch");
     if (relaxedArms) {
       const chatting = life.mode === "dwell" && (life.kind === "chat" || life.kind === "cooler");
       nodes.Arm_L.node.rotation.z -= chatting ? 0.24 : 0.22;
@@ -2190,8 +2469,9 @@ export function createCharacter(bot, slot, audience) {
         const forward = Math.sin(q);
         const swing = Math.max(0, Math.cos(q));
         const knee = 0.06 + 0.62 * swing * swing;
-        poseNode(nodes, "Leg_" + side, -0.36 * forward - 0.10 * swing, 0, 0);
-        poseNode(nodes, "Shin_" + side, knee, 0, 0);
+        const strideScale = v5 ? 0.72 : 1;
+        poseNode(nodes, "Leg_" + side, (-0.36 * forward - 0.10 * swing) * strideScale, 0, 0);
+        poseNode(nodes, "Shin_" + side, knee * strideScale, 0, 0);
       }
       const lag = Math.sin(p - 0.8);
       poseNode(nodes, "Twintail_L", 0.12 + 0.10 * Math.sin(2 * p - 0.7), 0, 0.04 + lag * 0.09);
@@ -2231,9 +2511,9 @@ export function createCharacter(bot, slot, audience) {
       model.group.rotation.set(0, 0, 0);
       hover.position.y = hipTarget - rig.hipY;
       // hover is rotated by PI, so its local +Z points toward the desk.
-      hover.position.z = life.seated ? 0 : -0.065;
+      hover.position.z = life.seated ? 0 : (v5 ? -0.095 : -0.065);
       if (working) {
-        nodes.Torso.node.rotation.x += 0.12;
+        nodes.Torso.node.rotation.x += v5 ? 0.18 : 0.12;
         nodes.Torso.node.rotation.y *= 0.35;
         nodes.Torso.node.rotation.z *= 0.35;
       }
@@ -2241,6 +2521,24 @@ export function createCharacter(bot, slot, audience) {
       // chair back.
       nodes.Twintail_L.node.rotation.x -= 0.10;
       nodes.Twintail_R.node.rotation.x -= 0.10;
+    }
+
+    if (v5) {
+      // The approved mesh is modeled mid-stride. Bring both legs under her
+      // hips before applying the standing, walking, or seated animation.
+      for (const side of ["L", "R"]) {
+        const leg = nodes["Leg_" + side];
+        const shin = nodes["Shin_" + side];
+        const upper = shin.position;
+        const lower = side === "L" ? V(-0.035, -0.40, 0.075) : V(0.030, -0.36, -0.085);
+        const upperAngle = Math.atan2(-upper.z, -upper.y);
+        const lowerAngle = Math.atan2(-lower.z, -lower.y);
+        const upperRoll = Math.atan2(upper.x, -upper.y);
+        leg.node.rotation.x -= upperAngle;
+        leg.node.rotation.z -= upperRoll;
+        shin.node.rotation.x += upperAngle - lowerAngle;
+        shin.node.rotation.z += upperRoll - Math.atan2(lower.x, -lower.y);
+      }
     }
 
     root.updateMatrixWorld(true);
@@ -2270,6 +2568,18 @@ export function createCharacter(bot, slot, audience) {
       root.updateMatrixWorld(true);
     }
 
+    if (v5 && !sitting && !(life.mode === "dwell" && life.kind === "stretch")) {
+      // Relax both arms beside the skirt while retaining the walking swing.
+      for (const side of (coffee ? ["R"] : ["L", "R"])) {
+        const sign = side === "L" ? 1 : -1;
+        const swing = walking ? Math.sin(life.walkPhase) * (side === "L" ? 0.055 : -0.035) : Math.sin(time * 1.05 + phase) * 0.006;
+        const shoulder = nodes["Arm_" + side].node.getWorldPosition(V(0, 0, 0));
+        const target = shoulder.clone().add(V(sign * (side === "R" ? 0.145 : 0.115), -0.310, (side === "R" ? 0.015 : 0.065) + swing).applyQuaternion(frame));
+        solveGrokArm(rig, side, target, direction(sign * 0.35, -0.15, -1),
+          direction(-sign, 0, 0), direction(sign * 0.08, -1, 0.18));
+      }
+    }
+
     let sip = 0;
     if (coffee) {
       const sipPhase = (time * 0.19 + phase / (Math.PI * 2)) % 1;
@@ -2294,9 +2604,11 @@ export function createCharacter(bot, slot, audience) {
         } else {
           // Keyboard center is x=0.05, z=0.51 in character coordinates;
           // key tops are at y=0.801. Put palms over the near half of the keys.
-          target = point(0.05 + sign * 0.078 + drift, 0.824 + tap * 0.018, 0.465 + Math.cos(time * 6.2 + offset) * 0.006 * burst);
+          target = point(0.05 + sign * 0.078 + drift, (v5 ? 0.825 : 0.824) + tap * 0.018, (v5 ? 0.420 : 0.465) + Math.cos(time * 6.2 + offset) * 0.006 * burst);
         }
-        const fingers = direction(-sign * 0.12, -0.16 + tap * 0.20, 1);
+        const fingers = v5
+          ? direction(-sign * 0.08, -0.04 + tap * 0.12, 1)
+          : direction(-sign * 0.12, -0.16 + tap * 0.20, 1);
         const palm = direction(-sign * 0.10, -1, 0);
         solveGrokArm(rig, side, target, life.seated ? direction(sign * 0.65, -1, -0.35) : direction(sign * 1.0, -0.30, -0.20), palm, fingers);
       }
@@ -2306,27 +2618,37 @@ export function createCharacter(bot, slot, audience) {
       const head = nodes.Head.node;
       head.updateWorldMatrix(true, false);
       // Mouth position relative to the head pivot, in model units.
-      const mouth = head.localToWorld(V(0, 0.078, 0.116));
+      const mouth = head.localToWorld(v5 ? V(0, -0.014, 0.088) : V(0, 0.078, 0.116));
       const tilt = -0.36 * sip;
       const mugQuat = frame.clone().multiply(new THREE.Quaternion().setFromAxisAngle(V(1, 0, 0), tilt));
 
       const holdCenter = point(0.105 + sway * 0.006, 1.075 + hover.position.y + Math.sin(time * 1.65 + phase) * 0.004, 0.235);
       // At the peak, the near rim of the cup meets her lips.
       const rimOffset = V(0, 0.030, -0.034).applyQuaternion(mugQuat);
-      const sipCenter = mouth.clone().sub(rimOffset).add(V(0, -0.002, 0.018).applyQuaternion(frame));
+      const sipCenter = mouth.clone().sub(rimOffset).add(V(0, v5 ? -0.012 : -0.002, v5 ? 0.035 : 0.018).applyQuaternion(frame));
       const center = holdCenter.lerp(sipCenter, sip);
 
       // The handle points toward her left hand; the palm rests against it.
       const handleDir = V(1, 0, 0).applyQuaternion(mugQuat);
-      const handTarget = center.clone().addScaledVector(handleDir, 0.080);
       const palm = handleDir.clone().negate();
-      const fingers = direction(0.10, -0.10 + 0.15 * sip, 1);
-      solveGrokArm(rig, "L", handTarget, direction(0.85 + 0.45 * sip, -1 + 0.25 * sip, -0.15), palm, fingers);
+      const fingers = v5
+        ? direction(-0.25 - 0.25 * sip, 0.35 - 0.30 * sip, 0.90).normalize()
+        : direction(0.10, -0.10 + 0.15 * sip, 1);
+      const palmOffset = v5 ? fingers.clone().multiplyScalar(0.047) : V(0, 0, 0);
+      const gripDistance = v5 ? 0.070 + 0.012 * (1 - sip) : 0.080;
+      // Keep the wide left cuff behind the cup while she holds it.
+      const cuffClearance = v5 ? V(0, 0.008, 0.042).multiplyScalar(1 - sip).applyQuaternion(frame) : V(0, 0, 0);
+      const handTarget = center.clone().addScaledVector(handleDir, gripDistance).sub(palmOffset).sub(cuffClearance);
+      rig.naturalForearmTwist = v5;
+      solveGrokArm(rig, "L", handTarget,
+        v5 ? direction(0.65, -1, 0.15) : direction(0.85 + 0.45 * sip, -1 + 0.25 * sip, -0.15),
+        palm, fingers);
+      rig.naturalForearmTwist = false;
 
       const hand = nodes.Hand_L.node;
       hand.updateWorldMatrix(true, false);
       const actualHand = hand.getWorldPosition(new THREE.Vector3());
-      const attachedCenter = actualHand.addScaledVector(handleDir, -0.080);
+      const attachedCenter = actualHand.add(palmOffset).addScaledVector(handleDir, -gripDistance).add(cuffClearance);
       mug.position.copy(hand.worldToLocal(attachedCenter));
       setGrokWorldQuaternion(mug, mugQuat);
     }
@@ -2353,8 +2675,12 @@ export function createCharacter(bot, slot, audience) {
         const q = frame.clone().multiply(new THREE.Quaternion().setFromEuler(tilt));
         setGrokWorldQuaternion(axe, q);
         const scale = axe.getWorldScale(new THREE.Vector3());
-        const grip = V(0, -rig.nodes.Axe.position.y, 0).multiply(scale).applyQuaternion(q);
+        const grip = V(0, v5 ? 0.98 : -rig.nodes.Axe.position.y, 0).multiply(scale).applyQuaternion(q);
         const origin = palmWorld.clone().sub(grip);
+        if (v5) {
+          const handQ = hand.getWorldQuaternion(new THREE.Quaternion());
+          origin.addScaledVector(V(-0.007, 0.038, 0.095).applyQuaternion(handQ), scale.x);
+        }
         // Slide the handle slightly through the grip if its tip would touch
         // the floor, keeping the axe upright and the character grounded.
         const clearance = root.position.y + 0.025;
