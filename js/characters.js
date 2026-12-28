@@ -1834,6 +1834,79 @@ function adaptGrokV5Clean(model) {
       current = next;
     }
 
+    // The exported sleeves are fused to the skirt where they rest against it.
+    // Give each side of that seam a single influence and remove the small
+    // bridging triangles so raising an arm cannot pull the skirt upward.
+    const armBones = ["L", "R"].map((side) =>
+      ["Arm_", "Forearm_", "Hand_"].map((part) => boneIndex[part + side]).filter((b) => b !== undefined));
+    const weldedY = new Float32Array(wn);
+    for (let i = 0; i < count; i++) weldedY[ids[i]] = pos.getY(i);
+    const armWeight = (i, side) => armBones[side].reduce((sum, b) => sum + current[i * nb + b], 0);
+    let labels = new Uint8Array(wn);
+    for (let i = 0; i < wn; i++) {
+      const l = armWeight(i, 0), r = armWeight(i, 1);
+      if (l >= 0.5) labels[i] = 1;
+      else if (r >= 0.5) labels[i] = 2;
+    }
+    for (let iteration = 0; iteration < 3; iteration++) {
+      const next = labels.slice();
+      for (let i = 0; i < wn; i++) {
+        const votes = [0, 0, 0];
+        votes[labels[i]] += 2;
+        for (const j of neighbors[i]) votes[labels[j]]++;
+        let best = labels[i];
+        for (let k = 0; k < 3; k++) if (votes[k] > votes[best]) best = k;
+        next[i] = best;
+      }
+      labels = next;
+    }
+    for (let i = 0; i < wn; i++) {
+      const separation = 1 - grokSmooth(1.08, 1.18, weldedY[i]);
+      if (separation <= 0) continue;
+      const off = i * nb;
+      const label = labels[i];
+      const target = new Float32Array(nb);
+      if (label > 0) {
+        const side = label - 1;
+        const total = armWeight(i, side);
+        if (total > 1e-6) {
+          for (const b of armBones[side]) target[b] = current[off + b] / total;
+        } else {
+          // A neighboring sleeve vertex may have no original arm influence.
+          const sideName = side === 0 ? "L" : "R";
+          target[boneIndex[(weldedY[i] < 1.10 ? "Forearm_" : "Arm_") + sideName]] = 1;
+        }
+      } else {
+        let removed = 0;
+        for (let b = 0; b < nb; b++) target[b] = current[off + b];
+        for (const side of armBones) {
+          for (const b of side) {
+            removed += target[b];
+            target[b] = 0;
+          }
+        }
+        const upper = grokSmooth(0.93, 1.00, weldedY[i]);
+        const torso = grokSmooth(0.97, 1.12, weldedY[i]);
+        target[boneIndex.Skirt] += removed * (1 - upper);
+        target[boneIndex.Body] += removed * upper * (1 - torso);
+        target[boneIndex.Torso] += removed * upper * torso;
+      }
+      for (let b = 0; b < nb; b++) {
+        current[off + b] = THREE.MathUtils.lerp(current[off + b], target[b], separation);
+      }
+    }
+    if (index) {
+      const kept = [];
+      for (let k = 0; k < index.count; k += 3) {
+        const a = index.getX(k), b = index.getX(k + 1), c = index.getX(k + 2);
+        const la = labels[ids[a]], lb = labels[ids[b]], lc = labels[ids[c]];
+        const height = (pos.getY(a) + pos.getY(b) + pos.getY(c)) / 3;
+        if (height < 1.12 && (la !== lb || la !== lc)) continue;
+        kept.push(a, b, c);
+      }
+      if (kept.length !== index.count) geo.setIndex(kept);
+    }
+
     const si = new Uint16Array(count * 4);
     const sw = new Float32Array(count * 4);
     for (let i = 0; i < count; i++) {
